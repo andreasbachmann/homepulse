@@ -1,8 +1,8 @@
-use bme280_rs::{AsyncBme280, Configuration, Sample};
+use bme280_rs::{AsyncBme280, Configuration, Oversampling, Sample, SensorMode};
 use embassy_nrf::peripherals::{P1_10, P1_11, SERIAL20};
 use embassy_nrf::twim::{self, Twim};
 use embassy_nrf::{Peri, bind_interrupts, peripherals};
-use embassy_time::Delay;
+use embassy_time::{Delay, Timer};
 use static_cell::ConstStaticCell;
 
 bind_interrupts!(struct Irqs {
@@ -25,9 +25,13 @@ impl<'d> Bme280<'d> {
         let twi = Twim::new(serial, Irqs, sda, scl, config, RAM_BUFFER.take());
         let mut sensor = AsyncBme280::new(twi, embassy_time::Delay);
         sensor.init().await?;
-        sensor
-            .set_sampling_configuration(Configuration::default())
-            .await?;
+        let bme_config = Configuration::default()
+            .with_temperature_oversampling(Oversampling::Oversample1)
+            .with_humidity_oversampling(Oversampling::Oversample1)
+            .with_pressure_oversampling(Oversampling::Oversample1)
+            .with_sensor_mode(SensorMode::Normal);
+        sensor.set_sampling_configuration(bme_config).await?;
+        Timer::after_millis(10).await;
         Ok(Self { sensor })
     }
     pub async fn read(&mut self) -> Result<Sample, twim::Error> {
