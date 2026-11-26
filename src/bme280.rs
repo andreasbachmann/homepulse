@@ -25,16 +25,16 @@ impl<'d> Bme280<'d> {
         let twi = Twim::new(serial, Irqs, sda, scl, config, RAM_BUFFER.take());
         let mut sensor = AsyncBme280::new(twi, embassy_time::Delay);
         sensor.init().await?;
+        Ok(Self { sensor })
+    }
+    pub async fn read(&mut self) -> Result<Sample, twim::Error> {
         let bme_config = Configuration::default()
             .with_temperature_oversampling(Oversampling::Oversample1)
             .with_humidity_oversampling(Oversampling::Oversample1)
             .with_pressure_oversampling(Oversampling::Oversample1)
-            .with_sensor_mode(SensorMode::Normal);
-        sensor.set_sampling_configuration(bme_config).await?;
+            .with_sensor_mode(SensorMode::Forced);
+        self.sensor.set_sampling_configuration(bme_config).await?;
         Timer::after_millis(10).await;
-        Ok(Self { sensor })
-    }
-    pub async fn read(&mut self) -> Result<Sample, twim::Error> {
         self.sensor.read_sample().await
     }
 }

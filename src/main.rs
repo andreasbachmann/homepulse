@@ -12,6 +12,7 @@ use panic_probe as _;
 
 use crate::battery::BatteryMonitor;
 use crate::bme280::Bme280;
+use bthome::SensorReading;
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
@@ -30,18 +31,34 @@ async fn main(_spawner: Spawner) {
 
     loop {
         let battery_mv = battery.read_mv().await;
+        info!("Battery in mV: {}", battery_mv);
         if let Some(sensor) = &mut bme280 {
-            match sensor.read().await {
-                Ok(sample) => {
-                    info!(
-                        "Temp: {:?} C, Hum: {:?} %, Press: {:?} Pa",
-                        sample.temperature, sample.humidity, sample.pressure
-                    );
-                }
-                Err(e) => defmt::error!("BME280 read failed: {:?}", e),
+            if let Some(packet) = build_bthome_packet(sensor, battery_mv).await {
+                info!("{:02X}", packet);
             }
         }
-        info!("Battery in mV: {}", battery_mv);
         Timer::after_secs(1).await;
     }
+}
+
+async fn build_bthome_packet(sensor: &mut Bme280<'_>, battery_mv: u16) -> Option<[u8; 16]> {
+    let sample = match sensor.read().await {
+        Ok(s) => s,
+        Err(e) => {
+            defmt::error!("BME280 read failed: {:?}", e);
+            return None;
+        }
+    };
+    let (Some(t), Some(h), Some(p)) = (sample.temperature, sample.humidity, sample.pressure) else {
+        return None;
+    };
+
+    let Ok(reading) =
+        SensorReading::new((t * 100.0) as i16, (h * 100.0) as u16, p as u32, battery_mv)
+    else {
+        defmt::warn!("Sensor reading out of range");
+        return None;
+    };
+
+    Some(reading.encode_bthome_v2())
 }
