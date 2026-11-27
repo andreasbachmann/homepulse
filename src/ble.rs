@@ -50,7 +50,7 @@ impl BleBroadcaster {
         Ok(Self { peripheral })
     }
 
-    pub async fn broadcast(&mut self, bthome_packet: &[u8; 16]) -> Result<(), BleError> {
+    pub async fn broadcast(&mut self, bthome_packet: &[u8; 18]) -> Result<(), BleError> {
         let Some((adv_data, len)) = encode_ble_packet(bthome_packet) else {
             return Err(BleError::PacketEncoding);
         };
@@ -131,7 +131,7 @@ fn start_ble_host(
     Ok(stack.peripheral())
 }
 
-fn encode_ble_packet(bthome_packet: &[u8; 16]) -> Option<([u8; 31], usize)> {
+fn encode_ble_packet(bthome_packet: &[u8; 18]) -> Option<([u8; 31], usize)> {
     let mut adv_data = [0u8; 31];
     let len = AdStructure::encode_slice(
         &[

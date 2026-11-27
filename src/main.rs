@@ -43,23 +43,28 @@ async fn main(spawner: Spawner) {
             return;
         }
     };
-
+    let mut packet_id: u8 = 0;
     loop {
         let battery_mv = battery.read_mv().await;
         info!("Battery in mV: {}", battery_mv);
         if let Some(sensor) = &mut bme280
-            && let Some(packet) = build_bthome_packet(sensor, battery_mv).await
+            && let Some(packet) = build_bthome_packet(packet_id, sensor, battery_mv).await
         {
             info!("{:02X}", packet);
             if let Err(e) = ble.broadcast(&packet).await {
                 defmt::error!("BLE broadcast failed: {:?}", e);
             }
         }
+        packet_id = packet_id.wrapping_add(1);
         Timer::after_secs(10).await;
     }
 }
 
-async fn build_bthome_packet(sensor: &mut Bme280<'_>, battery_mv: u16) -> Option<[u8; 16]> {
+async fn build_bthome_packet(
+    packet_id: u8,
+    sensor: &mut Bme280<'_>,
+    battery_mv: u16,
+) -> Option<[u8; 18]> {
     let sample = match sensor.read().await {
         Ok(s) => s,
         Err(e) => {
@@ -71,9 +76,13 @@ async fn build_bthome_packet(sensor: &mut Bme280<'_>, battery_mv: u16) -> Option
         return None;
     };
 
-    let Ok(reading) =
-        SensorReading::new((t * 100.0) as i16, (h * 100.0) as u16, p as u32, battery_mv)
-    else {
+    let Ok(reading) = SensorReading::new(
+        packet_id,
+        (t * 100.0) as i16,
+        (h * 100.0) as u16,
+        p as u32,
+        battery_mv,
+    ) else {
         defmt::warn!("Sensor reading out of range");
         return None;
     };

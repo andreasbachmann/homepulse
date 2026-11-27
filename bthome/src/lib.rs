@@ -2,6 +2,7 @@
 
 pub const BTHOME_SERVICE_UUID: u16 = 0xFCD2;
 const BTHOME_V2_HEADER: u8 = 0x40;
+const PACKET_ID: u8 = 0x00;
 const TEMPERATURE_ID: u8 = 0x02;
 const HUMIDITY_ID: u8 = 0x03;
 const PRESSURE_ID: u8 = 0x04;
@@ -25,6 +26,7 @@ pub enum DecodeError {
 
 #[derive(Debug, PartialEq)]
 pub struct SensorReading {
+    packet_id: u8,
     temperature_centicelsius: i16,
     humidity_centipercent: u16,
     pressure_pascal: u32,
@@ -32,12 +34,14 @@ pub struct SensorReading {
 }
 impl SensorReading {
     pub fn new(
+        packet_id: u8,
         temperature_centicelsius: i16,
         humidity_centipercent: u16,
         pressure_pascal: u32,
         battery_millivolt: u16,
     ) -> Result<Self, ReadingError> {
         let reading = Self {
+            packet_id,
             temperature_centicelsius,
             humidity_centipercent,
             pressure_pascal,
@@ -63,6 +67,9 @@ impl SensorReading {
         }
     }
 
+    pub fn packet_id(&self) -> u8 {
+        self.packet_id
+    }
     pub fn temperature_celsius(&self) -> f32 {
         self.temperature_centicelsius as f32 / 100.0
     }
@@ -79,7 +86,7 @@ impl SensorReading {
         self.battery_millivolt as f32 / 1000.0
     }
 
-    pub fn encode_bthome_v2(&self) -> [u8; 16] {
+    pub fn encode_bthome_v2(&self) -> [u8; 18] {
         let uuid_bytes: [u8; 2] = BTHOME_SERVICE_UUID.to_le_bytes();
         let temperature_bytes: [u8; 2] = self.temperature_centicelsius.to_le_bytes();
         let humidity_bytes: [u8; 2] = self.humidity_centipercent.to_le_bytes();
@@ -89,6 +96,8 @@ impl SensorReading {
             uuid_bytes[0],
             uuid_bytes[1],
             BTHOME_V2_HEADER,
+            PACKET_ID,
+            self.packet_id,
             TEMPERATURE_ID,
             temperature_bytes[0],
             temperature_bytes[1],
@@ -106,31 +115,33 @@ impl SensorReading {
     }
 
     pub fn decode_bthome_v2(payload: &[u8]) -> Result<SensorReading, DecodeError> {
-        if payload.len() != 14 {
+        if payload.len() != 16 {
             return Err(DecodeError::InvalidLength);
         }
         if payload[0] != BTHOME_V2_HEADER {
             return Err(DecodeError::InvalidHeader(payload[0]));
         }
-        if payload[1] != TEMPERATURE_ID {
+        if payload[3] != TEMPERATURE_ID {
             return Err(DecodeError::UnexpectedObjectId(payload[1]));
         }
-        if payload[4] != HUMIDITY_ID {
+        if payload[6] != HUMIDITY_ID {
             return Err(DecodeError::UnexpectedObjectId(payload[4]));
         }
-        if payload[7] != PRESSURE_ID {
+        if payload[9] != PRESSURE_ID {
             return Err(DecodeError::UnexpectedObjectId(payload[7]));
         }
-        if payload[11] != VOLTAGE_ID {
+        if payload[13] != VOLTAGE_ID {
             return Err(DecodeError::UnexpectedObjectId(payload[11]));
         }
 
-        let temperature_centicelsius = i16::from_le_bytes([payload[2], payload[3]]);
-        let humidity_centipercent = u16::from_le_bytes([payload[5], payload[6]]);
-        let pressure_pascal = u32::from_le_bytes([payload[8], payload[9], payload[10], 0]);
-        let battery_millivolt = u16::from_le_bytes([payload[12], payload[13]]);
+        let packet_id = payload[2];
+        let temperature_centicelsius = i16::from_le_bytes([payload[4], payload[5]]);
+        let humidity_centipercent = u16::from_le_bytes([payload[7], payload[8]]);
+        let pressure_pascal = u32::from_le_bytes([payload[10], payload[11], payload[12], 0]);
+        let battery_millivolt = u16::from_le_bytes([payload[14], payload[15]]);
 
         SensorReading::new(
+            packet_id,
             temperature_centicelsius,
             humidity_centipercent,
             pressure_pascal,
@@ -146,13 +157,13 @@ mod tests {
 
     #[test]
     fn encodes_and_decodes_valid_values() {
-        let reading = SensorReading::new(2350, 4850, 101_350, 2850).unwrap();
+        let reading = SensorReading::new(1, 2350, 4850, 101_350, 2850).unwrap();
         let packet = reading.encode_bthome_v2();
         assert_eq!(
             packet,
             [
-                0xD2, 0xFC, 0x40, 0x02, 0x2E, 0x09, 0x03, 0xF2, 0x12, 0x04, 0xE6, 0x8B, 0x01, 0x0C,
-                0x22, 0x0B
+                0xD2, 0xFC, 0x40, 0x00, 0x01, 0x02, 0x2E, 0x09, 0x03, 0xF2, 0x12, 0x04, 0xE6, 0x8B,
+                0x01, 0x0C, 0x22, 0x0B
             ]
         );
         assert_eq!(SensorReading::decode_bthome_v2(&packet[2..]), Ok(reading),);
@@ -163,7 +174,7 @@ mod tests {
         let bad: [i16; 2] = [-4501, 8501];
         for val in bad {
             assert_eq!(
-                SensorReading::new(val, 4850, 101_350, 2850),
+                SensorReading::new(1, val, 4850, 101_350, 2850),
                 Err(ReadingError::TemperatureOutOfRange(val))
             );
         }
@@ -173,7 +184,7 @@ mod tests {
         let bad: [u16; 3] = [0, 2599, 4201];
         for val in bad {
             assert_eq!(
-                SensorReading::new(2350, 4850, 101_350, val),
+                SensorReading::new(1, 2350, 4850, 101_350, val),
                 Err(ReadingError::BatteryOutOfRange(val))
             );
         }
