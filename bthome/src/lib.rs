@@ -1,11 +1,11 @@
 #![cfg_attr(not(test), no_std)]
 
-const BTHOME_SERVICE_UUID: [u8; 2] = 0xFCD2_u16.to_le_bytes();
+pub const BTHOME_SERVICE_UUID: u16 = 0xFCD2;
 const BTHOME_V2_HEADER: u8 = 0x40;
-const BTHOME_TEMP_ID: u8 = 0x02;
-const BTHOME_HUM_ID: u8 = 0x03;
-const BTHOME_PRESS_ID: u8 = 0x04;
-const BTHOME_VOLT_ID: u8 = 0x0C;
+const TEMPERATURE_ID: u8 = 0x02;
+const HUMIDITY_ID: u8 = 0x03;
+const PRESSURE_ID: u8 = 0x04;
+const VOLTAGE_ID: u8 = 0x0C;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReadingError {
@@ -14,67 +14,129 @@ pub enum ReadingError {
     PressureOutOfRange(u32),
     BatteryOutOfRange(u16),
 }
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum DecodeError {
+    InvalidLength,
+    InvalidHeader(u8),
+    InvalidReading(ReadingError),
+    UnexpectedObjectId(u8),
+}
+
 #[derive(Debug, PartialEq)]
 pub struct SensorReading {
-    temperature_cc: i16,
-    humidity_pct: u16,
-    pressure_pa: u32,
-    battery_mv: u16,
+    temperature_centicelsius: i16,
+    humidity_centipercent: u16,
+    pressure_pascal: u32,
+    battery_millivolt: u16,
 }
 impl SensorReading {
     pub fn new(
-        temperature_cc: i16,
-        humidity_pct: u16,
-        pressure_pa: u32,
-        battery_mv: u16,
+        temperature_centicelsius: i16,
+        humidity_centipercent: u16,
+        pressure_pascal: u32,
+        battery_millivolt: u16,
     ) -> Result<Self, ReadingError> {
         let reading = Self {
-            temperature_cc,
-            humidity_pct,
-            pressure_pa,
-            battery_mv,
+            temperature_centicelsius,
+            humidity_centipercent,
+            pressure_pascal,
+            battery_millivolt,
         };
         reading.validate()?;
         Ok(reading)
     }
 
     fn validate(&self) -> Result<(), ReadingError> {
-        if !(-4500..=8500).contains(&self.temperature_cc) {
-            Err(ReadingError::TemperatureOutOfRange(self.temperature_cc))
-        } else if !(2600..=4200).contains(&self.battery_mv) {
-            Err(ReadingError::BatteryOutOfRange(self.battery_mv))
-        } else if !(0..=10_000).contains(&self.humidity_pct) {
-            Err(ReadingError::HumidityOutOfRange(self.humidity_pct))
-        } else if !(80_000..=110_000).contains(&self.pressure_pa) {
-            Err(ReadingError::PressureOutOfRange(self.pressure_pa))
+        if !(-4500..=8500).contains(&self.temperature_centicelsius) {
+            Err(ReadingError::TemperatureOutOfRange(
+                self.temperature_centicelsius,
+            ))
+        } else if !(2600..=4200).contains(&self.battery_millivolt) {
+            Err(ReadingError::BatteryOutOfRange(self.battery_millivolt))
+        } else if !(0..=10_000).contains(&self.humidity_centipercent) {
+            Err(ReadingError::HumidityOutOfRange(self.humidity_centipercent))
+        } else if !(80_000..=110_000).contains(&self.pressure_pascal) {
+            Err(ReadingError::PressureOutOfRange(self.pressure_pascal))
         } else {
             Ok(())
         }
     }
 
+    pub fn temperature_celsius(&self) -> f32 {
+        self.temperature_centicelsius as f32 / 100.0
+    }
+
+    pub fn humidity_percent(&self) -> f32 {
+        self.humidity_centipercent as f32 / 100.0
+    }
+
+    pub fn pressure_hectopascal(&self) -> f32 {
+        self.pressure_pascal as f32 / 100.0
+    }
+
+    pub fn battery_volt(&self) -> f32 {
+        self.battery_millivolt as f32 / 1000.0
+    }
+
     pub fn encode_bthome_v2(&self) -> [u8; 16] {
-        let temperature_bytes: [u8; 2] = self.temperature_cc.to_le_bytes();
-        let humidity_bytes: [u8; 2] = self.humidity_pct.to_le_bytes();
-        let pressure_bytes: [u8; 4] = self.pressure_pa.to_le_bytes();
-        let voltage_bytes: [u8; 2] = self.battery_mv.to_le_bytes();
+        let uuid_bytes: [u8; 2] = BTHOME_SERVICE_UUID.to_le_bytes();
+        let temperature_bytes: [u8; 2] = self.temperature_centicelsius.to_le_bytes();
+        let humidity_bytes: [u8; 2] = self.humidity_centipercent.to_le_bytes();
+        let pressure_bytes: [u8; 4] = self.pressure_pascal.to_le_bytes();
+        let voltage_bytes: [u8; 2] = self.battery_millivolt.to_le_bytes();
         [
-            BTHOME_SERVICE_UUID[0],
-            BTHOME_SERVICE_UUID[1],
+            uuid_bytes[0],
+            uuid_bytes[1],
             BTHOME_V2_HEADER,
-            BTHOME_TEMP_ID,
+            TEMPERATURE_ID,
             temperature_bytes[0],
             temperature_bytes[1],
-            BTHOME_HUM_ID,
+            HUMIDITY_ID,
             humidity_bytes[0],
             humidity_bytes[1],
-            BTHOME_PRESS_ID,
+            PRESSURE_ID,
             pressure_bytes[0],
             pressure_bytes[1],
             pressure_bytes[2],
-            BTHOME_VOLT_ID,
+            VOLTAGE_ID,
             voltage_bytes[0],
             voltage_bytes[1],
         ]
+    }
+
+    pub fn decode_bthome_v2(payload: &[u8]) -> Result<SensorReading, DecodeError> {
+        if payload.len() != 14 {
+            return Err(DecodeError::InvalidLength);
+        }
+        if payload[0] != BTHOME_V2_HEADER {
+            return Err(DecodeError::InvalidHeader(payload[0]));
+        }
+        if payload[1] != TEMPERATURE_ID {
+            return Err(DecodeError::UnexpectedObjectId(payload[1]));
+        }
+        if payload[4] != HUMIDITY_ID {
+            return Err(DecodeError::UnexpectedObjectId(payload[4]));
+        }
+        if payload[7] != PRESSURE_ID {
+            return Err(DecodeError::UnexpectedObjectId(payload[7]));
+        }
+        if payload[11] != VOLTAGE_ID {
+            return Err(DecodeError::UnexpectedObjectId(payload[11]));
+        }
+
+        let temperature_centicelsius = i16::from_le_bytes([payload[2], payload[3]]);
+        let humidity_centipercent = u16::from_le_bytes([payload[5], payload[6]]);
+        let pressure_pascal = u32::from_le_bytes([payload[8], payload[9], payload[10], 0]);
+        let battery_millivolt = u16::from_le_bytes([payload[12], payload[13]]);
+
+        SensorReading::new(
+            temperature_centicelsius,
+            humidity_centipercent,
+            pressure_pascal,
+            battery_millivolt,
+        )
+        .map_err(DecodeError::InvalidReading)
     }
 }
 
@@ -83,15 +145,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn encodes_valid_values() {
+    fn encodes_and_decodes_valid_values() {
         let reading = SensorReading::new(2350, 4850, 101_350, 2850).unwrap();
+        let packet = reading.encode_bthome_v2();
         assert_eq!(
-            reading.encode_bthome_v2(),
+            packet,
             [
                 0xD2, 0xFC, 0x40, 0x02, 0x2E, 0x09, 0x03, 0xF2, 0x12, 0x04, 0xE6, 0x8B, 0x01, 0x0C,
                 0x22, 0x0B
             ]
         );
+        assert_eq!(SensorReading::decode_bthome_v2(&packet[2..]), Ok(reading),);
     }
 
     #[test]
@@ -106,7 +170,7 @@ mod tests {
     }
     #[test]
     fn rejects_bad_battery_values() {
-        let bad: [u16; 3] = [0, 2599, 3651];
+        let bad: [u16; 3] = [0, 2599, 4201];
         for val in bad {
             assert_eq!(
                 SensorReading::new(2350, 4850, 101_350, val),

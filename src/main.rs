@@ -49,12 +49,12 @@ async fn main(spawner: Spawner) {
         info!("Battery in mV: {}", battery_mv);
         if let Some(sensor) = &mut bme280
             && let Some(packet) = build_bthome_packet(sensor, battery_mv).await
-            {
-                info!("{:02X}", packet);
-                if let Err(e) = ble.broadcast(&packet).await {
-                    defmt::error!("BLE broadcast failed: {:?}", e);
-                }
+        {
+            info!("{:02X}", packet);
+            if let Err(e) = ble.broadcast(&packet).await {
+                defmt::error!("BLE broadcast failed: {:?}", e);
             }
+        }
         Timer::after_secs(10).await;
     }
 }
