@@ -121,17 +121,20 @@ impl SensorReading {
         if payload[0] != BTHOME_V2_HEADER {
             return Err(DecodeError::InvalidHeader(payload[0]));
         }
-        if payload[3] != TEMPERATURE_ID {
+        if payload[1] != PACKET_ID {
             return Err(DecodeError::UnexpectedObjectId(payload[1]));
         }
+        if payload[3] != TEMPERATURE_ID {
+            return Err(DecodeError::UnexpectedObjectId(payload[3]));
+        }
         if payload[6] != HUMIDITY_ID {
-            return Err(DecodeError::UnexpectedObjectId(payload[4]));
+            return Err(DecodeError::UnexpectedObjectId(payload[6]));
         }
         if payload[9] != PRESSURE_ID {
-            return Err(DecodeError::UnexpectedObjectId(payload[7]));
+            return Err(DecodeError::UnexpectedObjectId(payload[9]));
         }
         if payload[13] != VOLTAGE_ID {
-            return Err(DecodeError::UnexpectedObjectId(payload[11]));
+            return Err(DecodeError::UnexpectedObjectId(payload[13]));
         }
 
         let packet_id = payload[2];
@@ -167,6 +170,30 @@ mod tests {
             ]
         );
         assert_eq!(SensorReading::decode_bthome_v2(&packet[2..]), Ok(reading),);
+    }
+
+    #[test]
+    fn rejects_unexpected_object_ids() {
+        let reading = SensorReading::new(1, 2350, 4850, 101_350, 2850).unwrap();
+        for index in [3, 5, 8, 11, 15] {
+            let mut packet = reading.encode_bthome_v2();
+            packet[index] = 0xCA;
+            assert_eq!(
+                SensorReading::decode_bthome_v2(&packet[2..]),
+                Err(DecodeError::UnexpectedObjectId(0xCA))
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_packet_of_invalid_length() {
+        let packet = SensorReading::new(1, 2350, 4850, 101_350, 2850)
+            .unwrap()
+            .encode_bthome_v2();
+        assert_eq!(
+            SensorReading::decode_bthome_v2(&packet[4..]),
+            Err(DecodeError::InvalidLength)
+        )
     }
 
     #[test]
