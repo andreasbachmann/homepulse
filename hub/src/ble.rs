@@ -9,6 +9,7 @@ use tokio_stream::StreamExt;
 const SENSOR_NODE_ADDRESS: [u8; 6] = [0xCA, 0xFF, 0x00, 0x00, 0x00, 0x01];
 const BURST_WINDOW: Duration = Duration::from_secs(2);
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(60);
+const REPORT_INTERVAL: Duration = Duration::from_secs(10);
 
 #[derive(Debug)]
 pub enum BleError {
@@ -28,42 +29,7 @@ impl std::fmt::Display for BleError {
         }
     }
 }
-
 impl std::error::Error for BleError {}
-
-#[derive(Debug, Default)]
-pub struct NodeStats {
-    last_seen: Option<Instant>,
-    last_packet_id: Option<u8>,
-    received_packets: u64,
-    dropped_packets: u64,
-}
-impl NodeStats {
-    pub fn record_packet(&mut self, packet_id: u8) -> bool {
-        let now = Instant::now();
-        match (self.last_packet_id, self.last_seen) {
-            (Some(last_id), Some(last_seen)) => {
-                let packet_step = packet_id.wrapping_sub(last_id);
-                let elapsed = now.duration_since(last_seen);
-                if packet_step == 0 && elapsed < BURST_WINDOW {
-                    return false;
-                } else if packet_step > 1 && elapsed < SILENCE_TIMEOUT {
-                    self.dropped_packets += u64::from(packet_step - 1);
-                }
-                self.received_packets += 1;
-                self.last_packet_id = Some(packet_id);
-                self.last_seen = Some(now);
-                true
-            },
-            _ => {
-                self.received_packets = 1;
-                self.last_packet_id = Some(packet_id);
-                self.last_seen = Some(now);
-                true
-            }
-        }
-    }
-}
 
 pub async fn run_scanner() -> Result<(), BleError> {
     let (_session, adapter) = init_adapter().await?;
@@ -78,21 +44,25 @@ pub async fn run_scanner() -> Result<(), BleError> {
         if address != Address::new(SENSOR_NODE_ADDRESS) {
             continue;
         };
-        let (rssi, reading) = match read_sensor_broadcast(&adapter, address).await {
+        let (rssi_dbm, reading) = match read_sensor_broadcast(&adapter, address).await {
             Ok(None) => {
                 continue;
             }
-            Ok(Some((rssi, reading))) => (rssi, reading),
+            Ok(Some((rssi_dbm, reading))) => (rssi_dbm, reading),
             Err(error) => {
-                eprintln!("Failed to inspect {}: {:?}", address, error);
+                eprintln!("Failed to inspect {}: {}", address, error);
                 continue;
             }
         };
         let stats = stats_by_node.entry(address).or_default();
-        if !stats.record_packet(reading.packet_id()) {
-            continue;
+        match stats.record_packet(Instant::now(), reading.packet_id()) {
+            PacketStatus::Duplicate => {
+                continue;
+            }
+            PacketStatus::New => {
+                println!("{reading:?}\n{rssi_dbm:?}\n{stats:?}");
+            }
         }
-        println!("{reading:?}\n{rssi:?}\n{stats:?}");
     }
     Ok(())
 }
@@ -102,7 +72,7 @@ async fn read_sensor_broadcast(
     address: Address,
 ) -> Result<Option<(i16, SensorReading)>, BleError> {
     let device = adapter.device(address)?;
-    let Some(rssi) = device.rssi().await? else {
+    let Some(rssi_dbm) = device.rssi().await? else {
         return Ok(None);
     };
     let Some(service_data) = device.service_data().await? else {
@@ -113,7 +83,7 @@ async fn read_sensor_broadcast(
         return Ok(None);
     };
     let reading = SensorReading::decode_bthome_v2(payload).map_err(BleError::Decode)?;
-    Ok(Some((rssi, reading)))
+    Ok(Some((rssi_dbm, reading)))
 }
 
 async fn init_adapter() -> Result<(Session, Adapter), BleError> {
@@ -129,4 +99,45 @@ async fn init_adapter() -> Result<(Session, Adapter), BleError> {
     };
     adapter.set_discovery_filter(filter).await?;
     Ok((session, adapter))
+}
+
+enum PacketStatus {
+    New,
+    Duplicate,
+}
+
+#[derive(Debug, Default)]
+struct NodeStats {
+    last_seen: Option<Instant>,
+    last_packet_id: Option<u8>,
+    received_packets: u64,
+    dropped_packets: u64,
+}
+impl NodeStats {
+    fn record_packet(&mut self, now: Instant, packet_id: u8) -> PacketStatus {
+        match (self.last_packet_id, self.last_seen) {
+            (Some(last_id), Some(last_seen)) => {
+                let packet_step = packet_id.wrapping_sub(last_id);
+                let elapsed = now.duration_since(last_seen);
+                let minimum_expected_elapsed = REPORT_INTERVAL * u32::from(packet_step);
+                if packet_step == 0 && elapsed < BURST_WINDOW {
+                    return PacketStatus::Duplicate;
+                } else if packet_step > 1
+                    && elapsed + BURST_WINDOW > minimum_expected_elapsed
+                    && elapsed < SILENCE_TIMEOUT {
+                    self.dropped_packets += u64::from(packet_step - 1);
+                }
+                self.received_packets += 1;
+                self.last_packet_id = Some(packet_id);
+                self.last_seen = Some(now);
+                PacketStatus::New
+            }
+            _ => {
+                self.received_packets = 1;
+                self.last_packet_id = Some(packet_id);
+                self.last_seen = Some(now);
+                PacketStatus::New
+            }
+        }
+    }
 }

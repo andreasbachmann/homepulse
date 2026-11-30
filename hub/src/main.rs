@@ -5,6 +5,6 @@ mod ble;
 #[tokio::main]
 async fn main() {
     if let Err(error) = run_scanner().await {
-        eprintln!("Scanner error: {:?}", error);
+        eprintln!("Scanner error: {}", error);
     }
 }
