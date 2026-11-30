@@ -1,9 +1,14 @@
-use bluer::{Adapter, AdapterEvent, Address, DiscoveryFilter, DiscoveryTransport, Session, Uuid, UuidExt};
+use bluer::{
+    Adapter, AdapterEvent, Address, DiscoveryFilter, DiscoveryTransport, Session, Uuid, UuidExt,
+};
 use bthome::SensorReading;
-use tokio_stream::StreamExt;
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
+use tokio_stream::StreamExt;
 
 const SENSOR_NODE_ADDRESS: [u8; 6] = [0xCA, 0xFF, 0x00, 0x00, 0x00, 0x01];
+const BURST_WINDOW: Duration = Duration::from_secs(2);
+const SILENCE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
 pub enum BleError {
@@ -15,38 +20,47 @@ impl From<bluer::Error> for BleError {
         Self::Bluetooth(error)
     }
 }
+impl std::fmt::Display for BleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bluetooth(error) => write!(f, "Bluetooth error: {error}"),
+            Self::Decode(error) => write!(f, "BTHome decode error: {error:?}"),
+        }
+    }
+}
+
+impl std::error::Error for BleError {}
 
 #[derive(Debug, Default)]
 pub struct NodeStats {
+    last_seen: Option<Instant>,
     last_packet_id: Option<u8>,
     received_packets: u64,
     dropped_packets: u64,
 }
 impl NodeStats {
-    pub fn new() -> Self {
-        Self {
-            last_packet_id: None,
-            received_packets: 0,
-            dropped_packets: 0,
-        }
-    }
-
     pub fn record_packet(&mut self, packet_id: u8) -> bool {
-        match self.last_packet_id {
-            None => {
-                self.last_packet_id = Some(packet_id);
-                self.received_packets = 1;
-                true
-            },
-            Some(last_id) => {
+        let now = Instant::now();
+        match (self.last_packet_id, self.last_seen) {
+            (Some(last_id), Some(last_seen)) => {
                 let packet_step = packet_id.wrapping_sub(last_id);
-
-                if packet_step == 0 { return false }
-                else if packet_step > 1 { self.dropped_packets += u64::from(packet_step - 1); }
+                let elapsed = now.duration_since(last_seen);
+                if packet_step == 0 && elapsed < BURST_WINDOW {
+                    return false;
+                } else if packet_step > 1 && elapsed < SILENCE_TIMEOUT {
+                    self.dropped_packets += u64::from(packet_step - 1);
+                }
                 self.received_packets += 1;
                 self.last_packet_id = Some(packet_id);
+                self.last_seen = Some(now);
                 true
             },
+            _ => {
+                self.received_packets = 1;
+                self.last_packet_id = Some(packet_id);
+                self.last_seen = Some(now);
+                true
+            }
         }
     }
 }
@@ -58,11 +72,17 @@ pub async fn run_scanner() -> Result<(), BleError> {
     let mut stats_by_node: HashMap<Address, NodeStats> = HashMap::new();
 
     while let Some(event) = discovery_events.next().await {
-        let AdapterEvent::DeviceAdded(address) = event else { continue; };
-        if address != Address::new(SENSOR_NODE_ADDRESS) { continue; };
+        let AdapterEvent::DeviceAdded(address) = event else {
+            continue;
+        };
+        if address != Address::new(SENSOR_NODE_ADDRESS) {
+            continue;
+        };
         let (rssi, reading) = match read_sensor_broadcast(&adapter, address).await {
-            Ok(None) => { continue; },
-            Ok(Some((rssi, reading))) => { (rssi, reading) },
+            Ok(None) => {
+                continue;
+            }
+            Ok(Some((rssi, reading))) => (rssi, reading),
             Err(error) => {
                 eprintln!("Failed to inspect {}: {:?}", address, error);
                 continue;
@@ -82,8 +102,12 @@ async fn read_sensor_broadcast(
     address: Address,
 ) -> Result<Option<(i16, SensorReading)>, BleError> {
     let device = adapter.device(address)?;
-    let Some(rssi) = device.rssi().await? else { return Ok(None) };
-    let Some(service_data) = device.service_data().await? else {return Ok(None) };
+    let Some(rssi) = device.rssi().await? else {
+        return Ok(None);
+    };
+    let Some(service_data) = device.service_data().await? else {
+        return Ok(None);
+    };
     let bthome_uuid = Uuid::from_u16(bthome::BTHOME_SERVICE_UUID);
     let Some(payload) = service_data.get(&bthome_uuid) else {
         return Ok(None);
