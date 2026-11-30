@@ -4,7 +4,10 @@ use bluer::{
 use bthome::SensorReading;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
+
+use crate::telemetry::TelemetryReport;
 
 const SENSOR_NODE_ADDRESS: [u8; 6] = [0xCA, 0xFF, 0x00, 0x00, 0x00, 0x01];
 const BURST_WINDOW: Duration = Duration::from_secs(2);
@@ -15,6 +18,7 @@ const REPORT_INTERVAL: Duration = Duration::from_secs(10);
 pub enum BleError {
     Bluetooth(bluer::Error),
     Decode(bthome::DecodeError),
+    ChannelClosed,
 }
 impl From<bluer::Error> for BleError {
     fn from(error: bluer::Error) -> BleError {
@@ -26,12 +30,13 @@ impl std::fmt::Display for BleError {
         match self {
             Self::Bluetooth(error) => write!(f, "Bluetooth error: {error}"),
             Self::Decode(error) => write!(f, "BTHome decode error: {error:?}"),
+            Self::ChannelClosed => write!(f, "Telemetry channel closed"),
         }
     }
 }
 impl std::error::Error for BleError {}
 
-pub async fn run_scanner() -> Result<(), BleError> {
+pub async fn run_scanner(sender: mpsc::Sender<TelemetryReport>) -> Result<(), BleError> {
     let (_session, adapter) = init_adapter().await?;
     let discovery_events = adapter.discover_devices_with_changes().await?;
     let mut discovery_events = std::pin::pin!(discovery_events);
@@ -61,6 +66,21 @@ pub async fn run_scanner() -> Result<(), BleError> {
             }
             PacketStatus::New => {
                 println!("{reading:?}\n{rssi_dbm:?}\n{stats:?}");
+                let report = TelemetryReport {
+                    node_id: address.to_string(),
+                    packet_id: reading.packet_id(),
+                    temperature_celsius: reading.temperature_celsius(),
+                    humidity_percent: reading.humidity_percent(),
+                    pressure_hectopascal: reading.pressure_hectopascal(),
+                    battery_volt: reading.battery_volt(),
+                    rssi_dbm,
+                    received_packets: stats.received_packets,
+                    dropped_packets: stats.dropped_packets,
+                };
+                sender
+                    .send(report)
+                    .await
+                    .map_err(|_| BleError::ChannelClosed)?;
             }
         }
     }
@@ -124,7 +144,8 @@ impl NodeStats {
                     return PacketStatus::Duplicate;
                 } else if packet_step > 1
                     && elapsed + BURST_WINDOW > minimum_expected_elapsed
-                    && elapsed < SILENCE_TIMEOUT {
+                    && elapsed < SILENCE_TIMEOUT
+                {
                     self.dropped_packets += u64::from(packet_step - 1);
                 }
                 self.received_packets += 1;
