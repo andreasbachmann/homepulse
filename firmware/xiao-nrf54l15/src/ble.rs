@@ -1,6 +1,7 @@
 use embassy_executor::Spawner;
 use embassy_nrf::cracen::Cracen;
-use embassy_nrf::peripherals::CRACEN;
+use embassy_nrf::gpio::{Level, Output, OutputDrive};
+use embassy_nrf::peripherals::{CRACEN, P2_03, P2_05};
 use embassy_nrf::{Peri, bind_interrupts};
 use embassy_time::{Duration, Timer};
 use nrf_mpsl::{self as mpsl, MultiprotocolServiceLayer};
@@ -12,6 +13,7 @@ const DEVICE_ADDRESS: [u8; 6] = [0x01, 0x00, 0x00, 0x00, 0xFF, 0xCA];
 const BROADCAST_INTERVAL: Duration = Duration::from_millis(100);
 const BROADCAST_DURATION: Duration = Duration::from_millis(350);
 const CONTROLLER_MEMORY_BYTES: usize = 1112;
+const ANTENNA_SETTLING_TIME: Duration = Duration::from_micros(50);
 
 type BleStack = Stack<'static, SoftdeviceController<'static>, DefaultPacketPool>;
 type BlePeripheral = Peripheral<'static, SoftdeviceController<'static>, DefaultPacketPool>;
@@ -34,12 +36,24 @@ pub enum BleError {
     AdvertiseStart(BleHostError<sdc::Error>),
 }
 
+pub enum Antenna {
+    Onboard,
+    #[allow(dead_code)]
+    External,
+}
+
 pub struct BleBroadcaster {
     peripheral: BlePeripheral,
+    antenna: Antenna,
+    antenna_power: Output<'static>,
+    antenna_select: Output<'static>,
 }
 impl BleBroadcaster {
     pub fn new(
         spawner: Spawner,
+        antenna: Antenna,
+        antenna_power: Peri<'static, P2_03>,
+        antenna_select: Peri<'static, P2_05>,
         mpsl_peripherals: mpsl::Peripherals<'static>,
         sdc_peripherals: sdc::Peripherals<'static>,
         cracen: Peri<'static, CRACEN>,
@@ -47,7 +61,14 @@ impl BleBroadcaster {
         let mpsl = start_radio_clock(spawner, mpsl_peripherals)?;
         let sdc = start_ble_controller(sdc_peripherals, cracen, mpsl)?;
         let peripheral = start_ble_host(spawner, sdc)?;
-        Ok(Self { peripheral })
+        let antenna_power = Output::new(antenna_power, Level::Low, OutputDrive::Standard);
+        let antenna_select = Output::new(antenna_select, Level::Low, OutputDrive::Standard);
+        Ok(Self {
+            peripheral,
+            antenna,
+            antenna_power,
+            antenna_select,
+        })
     }
 
     pub async fn broadcast(&mut self, bthome_packet: &[u8; 18]) -> Result<(), BleError> {
@@ -59,8 +80,9 @@ impl BleBroadcaster {
             interval_max: BROADCAST_INTERVAL,
             ..Default::default()
         };
-
-        let _advertiser = self
+        self.enable_antenna();
+        Timer::after(ANTENNA_SETTLING_TIME).await;
+        let result = self
             .peripheral
             .advertise(
                 &params,
@@ -69,12 +91,33 @@ impl BleBroadcaster {
                 },
             )
             .await
-            .map_err(BleError::AdvertiseStart)?;
+            .map_err(BleError::AdvertiseStart);
+        let outcome = match result {
+            Ok(advertiser) => {
+                Timer::after(BROADCAST_DURATION).await;
+                drop(advertiser);
+                Ok(())
+            }
+            Err(error) => Err(error),
+        };
+        self.disable_antenna();
+        outcome
+    }
 
-        Timer::after(BROADCAST_DURATION).await;
-        Ok(())
+    fn enable_antenna(&mut self) {
+        self.antenna_power.set_high();
+        match self.antenna {
+            Antenna::Onboard => self.antenna_select.set_low(),
+            Antenna::External => self.antenna_select.set_high(),
+        }
+    }
+
+    fn disable_antenna(&mut self) {
+        self.antenna_select.set_low();
+        self.antenna_power.set_low();
     }
 }
+
 fn start_radio_clock(
     spawner: Spawner,
     radio_peripherals: mpsl::Peripherals<'static>,

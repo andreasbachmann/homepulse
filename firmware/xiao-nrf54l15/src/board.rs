@@ -1,5 +1,5 @@
 use embassy_nrf::Peri;
-use embassy_nrf::peripherals::{CRACEN, P1_10, P1_11, P1_14, P1_15, SAADC, SERIAL20};
+use embassy_nrf::peripherals::{CRACEN, P1_10, P1_11, P1_14, P1_15, P2_03, P2_05, SAADC, SERIAL20};
 pub struct Board {
     pub i2c: Peri<'static, SERIAL20>,
     pub i2c_sda: Peri<'static, P1_10>,
@@ -7,6 +7,8 @@ pub struct Board {
     pub saadc: Peri<'static, SAADC>,
     pub battery_voltage: Peri<'static, P1_14>,
     pub battery_switch: Peri<'static, P1_15>,
+    pub antenna_power: Peri<'static, P2_03>,
+    pub antenna_select: Peri<'static, P2_05>,
     pub mpsl: nrf_mpsl::Peripherals<'static>,
     pub sdc: nrf_sdc::Peripherals<'static>,
     pub cracen: Peri<'static, CRACEN>,
@@ -58,6 +60,8 @@ impl Board {
             saadc: p.SAADC,
             battery_voltage: p.P1_14,
             battery_switch: p.P1_15,
+            antenna_power: p.P2_03,
+            antenna_select: p.P2_05,
             mpsl,
             sdc,
             cracen: p.CRACEN,

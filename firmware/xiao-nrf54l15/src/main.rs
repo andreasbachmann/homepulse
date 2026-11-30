@@ -13,7 +13,7 @@ use embassy_time::Timer;
 use panic_probe as _;
 
 use crate::battery::BatteryMonitor;
-use crate::ble::BleBroadcaster;
+use crate::ble::{Antenna, BleBroadcaster};
 use crate::bme280::Bme280;
 use crate::board::Board;
 use bthome::SensorReading;
@@ -33,7 +33,15 @@ async fn main(spawner: Spawner) {
             None
         }
     };
-    let mut ble = match BleBroadcaster::new(spawner, board.mpsl, board.sdc, board.cracen) {
+    let mut ble = match BleBroadcaster::new(
+        spawner,
+        Antenna::Onboard,
+        board.antenna_power,
+        board.antenna_select,
+        board.mpsl,
+        board.sdc,
+        board.cracen,
+    ) {
         Ok(ble) => {
             info!("BLE init successful");
             ble
