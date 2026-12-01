@@ -14,6 +14,7 @@ const BROADCAST_INTERVAL: Duration = Duration::from_millis(100);
 const BROADCAST_DURATION: Duration = Duration::from_millis(350);
 const CONTROLLER_MEMORY_BYTES: usize = 1112;
 const ANTENNA_SETTLING_TIME: Duration = Duration::from_micros(50);
+const TX_POWER_DBM: i8 = 8;
 
 type BleStack = Stack<'static, SoftdeviceController<'static>, DefaultPacketPool>;
 type BlePeripheral = Peripheral<'static, SoftdeviceController<'static>, DefaultPacketPool>;
@@ -150,6 +151,8 @@ fn start_ble_controller(
     let sd_controller_memory = SD_CONTROLLER_MEMORY.init(sdc::Mem::new());
 
     sdc::Builder::new()
+        .map_err(BleError::SDControllerInit)?
+        .default_tx_power(TX_POWER_DBM)
         .map_err(BleError::SDControllerInit)?
         .support_adv()
         .build(sdc_peripherals, rng, mpsl, sd_controller_memory)
