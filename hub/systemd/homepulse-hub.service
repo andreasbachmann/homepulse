@@ -1,0 +1,15 @@
+[Unit]
+Description=HomePulse BLE to MQTT Hub
+After=network-online.target bluetooth.service docker.service
+Requires=bluetooth.service
+
+[Service]
+Type=simple
+DynamicUser=yes
+SupplementaryGroups=bluetooth
+ExecStart=/usr/local/bin/homepulse-hub
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
