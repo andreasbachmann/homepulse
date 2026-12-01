@@ -1,0 +1,20 @@
+apiVersion: 1
+contactPoints:
+    - orgId: 1
+      name: ntfy
+      receivers:
+        - uid: ntfy_webhook
+          type: webhook
+          settings:
+            httpMethod: POST
+            message: |-
+                {{- range .Alerts -}}
+                {{- if eq .Status "resolved" -}}
+                Sensor {{ or .Labels.node_id .Labels.alertname }} is back to normal.
+                {{- else -}}
+                {{ or .Annotations.summary .Labels.alertname }}
+                {{- end }}
+                {{ end -}}
+            title: '{{ .CommonLabels.alertname }}{{ if eq .Status "resolved" }} (Resolved){{ end }}'
+            url: http://ntfy:80/homepulse?template=grafana
+          disableResolveMessage: false
