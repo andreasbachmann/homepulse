@@ -58,6 +58,21 @@ services:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
 
+  ntfy:
+    image: binwiederhier/ntfy:v2.38
+    container_name: homepulse-ntfy
+    restart: unless-stopped
+    command:
+      - serve
+    ports:
+      - "2586:80"
+    environment:
+      NTFY_BASE_URL: ${NTFY_BASE_URL}
+    volumes:
+      - ./ntfy/server.yaml:/etc/ntfy/server.yml:ro
+      - ntfy-cache:/var/cache/ntfy
+
 volumes:
   influxdb-data:
   grafana-data:
+  ntfy-cache:
