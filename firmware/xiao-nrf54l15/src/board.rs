@@ -1,5 +1,9 @@
+use cortex_m::register::fpscr::{self, Fpscr};
 use embassy_nrf::Peri;
 use embassy_nrf::peripherals::{CRACEN, P1_10, P1_11, P1_14, P1_15, P2_03, P2_05, SAADC, SERIAL20};
+
+const FPU_EXCEPTION_MASK: u32 = 0x0000_009F;
+
 pub struct Board {
     pub i2c: Peri<'static, SERIAL20>,
     pub i2c_sda: Peri<'static, P1_10>,
@@ -66,5 +70,11 @@ impl Board {
             sdc,
             cracen: p.CRACEN,
         }
+    }
+    pub fn prepare_for_sleep() {
+        let cleaned = fpscr::read().bits() & !FPU_EXCEPTION_MASK;
+        unsafe { fpscr::write(Fpscr::from_bits(cleaned)) };
+        let _ = fpscr::read();
+        cortex_m::asm::dsb();
     }
 }

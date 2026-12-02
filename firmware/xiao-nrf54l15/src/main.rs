@@ -64,6 +64,7 @@ async fn main(spawner: Spawner) {
             }
         }
         packet_id = packet_id.wrapping_add(1);
+        Board::prepare_for_sleep();
         Timer::after_secs(10).await;
     }
 }
