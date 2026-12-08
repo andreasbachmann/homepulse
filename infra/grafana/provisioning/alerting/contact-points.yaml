@@ -9,8 +9,12 @@ contactPoints:
             httpMethod: POST
             message: |-
                 {{- range .Alerts -}}
-                {{- if eq .Status "resolved" -}}
-                Sensor {{ or .Labels.node_id .Labels.alertname }} is back to normal.
+                {{ if eq .Status "resolved" -}}
+                {{- if .Labels.node_id -}}
+                Sensor {{ .Labels.node_id }} is back to normal.
+                {{- else -}}
+                Hub {{ .Labels.event }} event cleared.
+                {{- end -}}
                 {{- else -}}
                 {{ or .Annotations.summary .Labels.alertname }}
                 {{- end }}

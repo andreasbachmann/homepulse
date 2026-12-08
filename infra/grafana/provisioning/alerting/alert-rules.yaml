@@ -87,6 +87,93 @@ groups:
             receiver: ntfy
             group_wait: 10s
             group_interval: 1m
+
+        - uid: hub_lifecycle
+          title: Hub Lifecycle Event
+          condition: C
+          data:
+            - refId: A
+              relativeTimeRange:
+                from: 120
+                to: 0
+              datasourceUid: influxdb
+              model:
+                intervalMs: 1000
+                maxDataPoints: 43200
+                query: |-
+                    from(bucket: "sensors")
+                      |> range(start: -2m)
+                      |> filter(fn: (r) => r._measurement == "hub_lifecycle" and r._field == "reason")
+                      |> map(fn: (r) => ({
+                        _time: r._time,
+                        event: r.event,
+                        reason: r._value,
+                        _value: 1
+                      }))
+                      |> group(columns: ["event", "reason"])
+                      |> count()
+                refId: A
+            - refId: B
+              queryType: expression
+              datasourceUid: __expr__
+              model:
+                conditions:
+                    - evaluator:
+                        params: []
+                        type: gt
+                      operator:
+                        type: and
+                      query:
+                        params: []
+                      reducer:
+                        params: []
+                        type: last
+                      type: query
+                datasource:
+                    type: __expr__
+                    uid: __expr__
+                expression: A
+                intervalMs: 1000
+                maxDataPoints: 43200
+                reducer: last
+                refId: B
+                type: reduce
+            - refId: C
+              queryType: expression
+              datasourceUid: __expr__
+              model:
+                conditions:
+                    - evaluator:
+                        params:
+                            - 0
+                        type: gt
+                      operator:
+                        type: and
+                      query:
+                        params:
+                            - C
+                      reducer:
+                        params: []
+                        type: last
+                      type: query
+                datasource:
+                    type: __expr__
+                    uid: __expr__
+                expression: B
+                intervalMs: 1000
+                maxDataPoints: 43200
+                refId: C
+                type: threshold
+          noDataState: OK
+          execErrState: Error
+          for: 0s
+          annotations:
+            summary: "Hub {{ $labels.event }} ({{ $labels.reason }})"
+          isPaused: false
+          notification_settings:
+            receiver: ntfy
+            group_wait: 10s
+            group_interval: 1m
             
     - orgId: 1
       name: sensors-5m

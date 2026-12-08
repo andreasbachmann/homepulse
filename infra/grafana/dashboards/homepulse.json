@@ -12,6 +12,20 @@
         "iconColor": "rgba(0, 211, 255, 1)",
         "name": "Annotations & Alerts",
         "type": "dashboard"
+      },
+      {
+        "datasource": {
+          "type": "influxdb",
+          "uid": "influxdb"
+        },
+        "enable": true,
+        "hide": false,
+        "iconColor": "orange",
+        "name": "Hub Lifecycle",
+        "target": {
+          "query": "from(bucket: \"sensors\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hub_lifecycle\" and r._field == \"reason\")\n  |> map(fn: (r) => ({\n    _time: r._time,\n    _value: \"Hub \" + r.event + \" (\" + r._value + \")\"\n  }))\n  |> group()\n  |> sort(columns: [\"_time\"])",
+          "refId": "Anno"
+        }
       }
     ]
   },
@@ -789,7 +803,7 @@
             "type": "influxdb",
             "uid": "influxdb"
           },
-          "query": "from(bucket: \"sensors\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.node_id == \"${node}\")\n  |> filter(fn: (r) => r._measurement == \"telemetry\" and r._field == \"received_packets\")\n  |> last()\n",
+          "query": "from(bucket: \"sensors\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.node_id == \"${node}\")\n  |> filter(fn: (r) => r._measurement == \"telemetry\" and r._field == \"received_packets\")\n  |> increase()\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n",
           "refId": "A"
         },
         {
@@ -797,7 +811,7 @@
             "type": "influxdb",
             "uid": "influxdb"
           },
-          "query": "from(bucket: \"sensors\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.node_id == \"${node}\")\n  |> filter(fn: (r) => r._measurement == \"telemetry\" and r._field == \"dropped_packets\")\n  |> last()",
+          "query": "from(bucket: \"sensors\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.node_id == \"${node}\")\n  |> filter(fn: (r) => r._measurement == \"telemetry\" and r._field == \"dropped_packets\")\n  |> increase()\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)",
           "refId": "B"
         }
       ],

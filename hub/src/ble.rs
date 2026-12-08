@@ -3,6 +3,7 @@ use bluer::{
 };
 use bthome::SensorReading;
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
@@ -18,6 +19,7 @@ const REPORT_INTERVAL: Duration = Duration::from_secs(10);
 pub enum BleError {
     Bluetooth(bluer::Error),
     Decode(bthome::DecodeError),
+    DiscoveryStreamEnded,
     ChannelClosed,
 }
 impl From<bluer::Error> for BleError {
@@ -30,14 +32,18 @@ impl std::fmt::Display for BleError {
         match self {
             Self::Bluetooth(error) => write!(f, "Bluetooth error: {error}"),
             Self::Decode(error) => write!(f, "BTHome decode error: {error:?}"),
+            Self::DiscoveryStreamEnded => {
+                write!(f, "Bluetooth discovery stream ended unexpectedly")
+            }
             Self::ChannelClosed => write!(f, "Telemetry channel closed"),
         }
     }
 }
 impl std::error::Error for BleError {}
 
-pub async fn run_scanner(sender: mpsc::Sender<TelemetryReport>) -> Result<(), BleError> {
+pub async fn run_scanner(sender: mpsc::Sender<TelemetryReport>) -> Result<Infallible, BleError> {
     let (_session, adapter) = init_adapter().await?;
+    eprintln!("BLE scanner started on adapter {}", adapter.name());
     let discovery_events = adapter.discover_devices_with_changes().await?;
     let mut discovery_events = std::pin::pin!(discovery_events);
     let mut stats_by_node: HashMap<Address, NodeStats> = HashMap::new();
@@ -65,7 +71,6 @@ pub async fn run_scanner(sender: mpsc::Sender<TelemetryReport>) -> Result<(), Bl
                 continue;
             }
             PacketStatus::New => {
-                println!("{reading:?}\n{rssi_dbm:?}\n{stats:?}");
                 let report = TelemetryReport {
                     node_id: address.to_string(),
                     packet_id: reading.packet_id(),
@@ -84,7 +89,7 @@ pub async fn run_scanner(sender: mpsc::Sender<TelemetryReport>) -> Result<(), Bl
             }
         }
     }
-    Ok(())
+    Err(BleError::DiscoveryStreamEnded)
 }
 
 async fn read_sensor_broadcast(
@@ -121,6 +126,7 @@ async fn init_adapter() -> Result<(Session, Adapter), BleError> {
     Ok((session, adapter))
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum PacketStatus {
     New,
     Duplicate,
@@ -160,5 +166,35 @@ impl NodeStats {
                 PacketStatus::New
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filters_burst_duplicates_and_counts_drops_across_wrap() {
+        let mut stats = NodeStats::default();
+        let start = Instant::now();
+
+        assert_eq!(stats.record_packet(start, 254), PacketStatus::New);
+        assert_eq!(stats.received_packets, 1);
+        assert_eq!(stats.dropped_packets, 0);
+
+        // Same packet_id within the 2s burst window is ignored as a duplicate advertisement
+        assert_eq!(
+            stats.record_packet(start + Duration::from_millis(400), 254),
+            PacketStatus::Duplicate
+        );
+        assert_eq!(stats.received_packets, 1);
+
+        // Next packet wraps 254 -> 0 after 20s (packet 255 was missed -> 1 dropped packet)
+        assert_eq!(
+            stats.record_packet(start + Duration::from_secs(20), 0),
+            PacketStatus::New
+        );
+        assert_eq!(stats.received_packets, 2);
+        assert_eq!(stats.dropped_packets, 1);
     }
 }

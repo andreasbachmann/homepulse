@@ -1,25 +1,81 @@
+use std::process::ExitCode;
+use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 
 use crate::ble::run_scanner;
-use crate::mqtt::run_publisher;
+use crate::mqtt::MqttPublisher;
+use crate::telemetry::{HubLifecycleEvent, LifecycleState};
 
 mod ble;
 mod mqtt;
 mod telemetry;
 
 #[tokio::main]
-async fn main() {
-    let (sender, receiver) = mpsc::channel(32);
-    tokio::select! {
+async fn main() -> ExitCode {
+    eprintln!("Starting homepulse-hub v{}", env!("CARGO_PKG_VERSION"));
+
+    let publisher = match MqttPublisher::connect() {
+        Ok(publisher) => publisher,
+        Err(error) => {
+            eprintln!("Failed to initialize MQTT publisher: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let started_event = HubLifecycleEvent::new(LifecycleState::Started, "process_boot");
+    if let Err(error) = publisher.publish_lifecycle(&started_event).await {
+        eprintln!("Failed to queue startup lifecycle event: {error}");
+        return ExitCode::FAILURE;
+    }
+
+    let (sender, mut receiver) = mpsc::channel(32);
+
+    let (exit_code, stop_reason) = tokio::select! {
         result = run_scanner(sender) => {
-            if let Err(error) = result {
-                eprintln!("BLE scanner error: {error}");
+            let Err(error) = result;
+            let reason = error.to_string();
+            eprintln!("BLE scanner error: {reason}");
+            (ExitCode::FAILURE, reason)
+        }
+        result = publisher.publish_reports(&mut receiver) => {
+            match result {
+                Ok(()) => {
+                    let reason = String::from("Telemetry channel closed unexpectedly");
+                    eprintln!("{reason}");
+                    (ExitCode::FAILURE, reason)
+                }
+                Err(error) => {
+                    let reason = format!("MQTT publisher error: {error}");
+                    eprintln!("{reason}");
+                    (ExitCode::FAILURE, reason)
+                }
             }
         }
-        result = run_publisher(receiver) => {
-            if let Err(error) = result {
-                eprintln!("MQTT publisher error: {error}");
+        signal_result = wait_for_shutdown_signal() => {
+            match signal_result {
+                Ok(signal_name) => {
+                    eprintln!("Received {signal_name}, shutting down cleanly");
+                    (ExitCode::SUCCESS, signal_name.to_string())
+                }
+                Err(error) => {
+                    let reason = format!("Signal handler error: {error}");
+                    eprintln!("{reason}");
+                    (ExitCode::FAILURE, reason)
+                }
             }
         }
+    };
+
+    publisher.shutdown(stop_reason).await;
+    exit_code
+}
+
+async fn wait_for_shutdown_signal() -> std::io::Result<&'static str> {
+    let mut sigterm = signal(SignalKind::terminate())?;
+    let mut sigint = signal(SignalKind::interrupt())?;
+
+    tokio::select! {
+        _ = sigterm.recv() => Ok("sigterm"),
+        _ = sigint.recv() => Ok("sigint"),
     }
 }

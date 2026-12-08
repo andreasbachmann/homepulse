@@ -1,15 +1,19 @@
 use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 
-use rumqttc::{AsyncClient, EventLoop, MqttOptions, QoS};
+use rumqttc::{AsyncClient, Event, EventLoop, LastWill, MqttOptions, Outgoing, QoS};
 
-use crate::telemetry::TelemetryReport;
+use crate::telemetry::{HubLifecycleEvent, LifecycleState, TelemetryReport};
 
 const CLIENT_ID: &str = "homepulse";
 const BROKER_HOST: &str = "127.0.0.1";
 const BROKER_PORT: u16 = 1883;
+const KEEP_ALIVE: Duration = Duration::from_secs(30);
 const RECONNECT_DELAY: Duration = Duration::from_secs(5);
-const TOPIC_PREFIX: &str = "homepulse/sensors";
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+const SENSOR_TOPIC_PREFIX: &str = "homepulse/sensors";
+const LIFECYCLE_TOPIC: &str = "homepulse/hub/lifecycle";
 
 #[derive(Debug)]
 pub enum MqttError {
@@ -26,32 +30,93 @@ impl std::fmt::Display for MqttError {
 }
 impl std::error::Error for MqttError {}
 
-pub async fn run_publisher(mut receiver: mpsc::Receiver<TelemetryReport>) -> Result<(), MqttError> {
-    let (client, event_loop) = initialize_client();
-    tokio::spawn(drive_event_loop(event_loop));
-
-    while let Some(report) = receiver.recv().await {
-        let topic = format!("{TOPIC_PREFIX}/{}", report.node_id);
-        let payload = serde_json::to_vec(&report).map_err(MqttError::SerializationFailed)?;
-        client
-            .publish(topic, QoS::AtLeastOnce, false, payload)
-            .await
-            .map_err(MqttError::EventLoopDied)?;
-    }
-    Ok(())
+pub struct MqttPublisher {
+    client: AsyncClient,
+    event_loop_task: JoinHandle<()>,
 }
 
-fn initialize_client() -> (AsyncClient, EventLoop) {
-    let mut options = MqttOptions::new(CLIENT_ID, BROKER_HOST, BROKER_PORT);
-    options.set_keep_alive(Duration::from_secs(30));
+impl MqttPublisher {
+    pub fn connect() -> Result<Self, MqttError> {
+        Self::connect_to(BROKER_HOST, BROKER_PORT)
+    }
 
-    let (client, event_loop) = AsyncClient::new(options, 32);
-    (client, event_loop)
+    fn connect_to(host: &str, port: u16) -> Result<Self, MqttError> {
+        let crashed_event =
+            HubLifecycleEvent::new(LifecycleState::Crashed, "unexpected_mqtt_disconnect");
+        let will_payload =
+            serde_json::to_vec(&crashed_event).map_err(MqttError::SerializationFailed)?;
+        let last_will = LastWill::new(LIFECYCLE_TOPIC, will_payload, QoS::AtLeastOnce, false);
+
+        let mut options = MqttOptions::new(CLIENT_ID, host, port);
+        options.set_keep_alive(KEEP_ALIVE);
+        options.set_last_will(last_will);
+
+        let (client, event_loop) = AsyncClient::new(options, 32);
+        let event_loop_task = tokio::spawn(drive_event_loop(event_loop));
+
+        Ok(Self {
+            client,
+            event_loop_task,
+        })
+    }
+
+    pub async fn publish_lifecycle(&self, event: &HubLifecycleEvent) -> Result<(), MqttError> {
+        let payload = serde_json::to_vec(event).map_err(MqttError::SerializationFailed)?;
+        self.client
+            .publish(LIFECYCLE_TOPIC, QoS::AtLeastOnce, false, payload)
+            .await
+            .map_err(MqttError::EventLoopDied)
+    }
+
+    pub async fn publish_reports(
+        &self,
+        receiver: &mut mpsc::Receiver<TelemetryReport>,
+    ) -> Result<(), MqttError> {
+        while let Some(report) = receiver.recv().await {
+            let topic = format!("{SENSOR_TOPIC_PREFIX}/{}", report.node_id);
+            let payload = serde_json::to_vec(&report).map_err(MqttError::SerializationFailed)?;
+            self.client
+                .publish(topic, QoS::AtLeastOnce, false, payload)
+                .await
+                .map_err(MqttError::EventLoopDied)?;
+        }
+        Ok(())
+    }
+
+    pub async fn shutdown(self, reason: impl Into<String>) {
+        let Self {
+            client,
+            mut event_loop_task,
+        } = self;
+
+        let stopped_event = HubLifecycleEvent::new(LifecycleState::Stopped, reason);
+        if let Ok(payload) = serde_json::to_vec(&stopped_event)
+            && let Err(error) = client
+                .publish(LIFECYCLE_TOPIC, QoS::AtLeastOnce, false, payload)
+                .await
+        {
+            eprintln!("Failed to queue MQTT shutdown event: {error}");
+        }
+
+        if let Err(error) = client.disconnect().await {
+            eprintln!("Failed to queue MQTT disconnect: {error}");
+        }
+        drop(client);
+
+        if tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut event_loop_task)
+            .await
+            .is_err()
+        {
+            event_loop_task.abort();
+            eprintln!("Timed out waiting for MQTT shutdown flush");
+        }
+    }
 }
 
 async fn drive_event_loop(mut event_loop: EventLoop) {
     loop {
         match event_loop.poll().await {
+            Ok(Event::Outgoing(Outgoing::Disconnect)) => break,
             Ok(_event) => {}
             Err(rumqttc::ConnectionError::RequestsDone) => break,
             Err(error) => {
@@ -59,5 +124,68 @@ async fn drive_event_loop(mut event_loop: EventLoop) {
                 tokio::time::sleep(RECONNECT_DELAY).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn registers_last_will_and_flushes_stopped_event_before_disconnect() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("ephemeral port should bind");
+        let port = listener.local_addr().expect("local addr").port();
+
+        let broker = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("client should connect");
+            let mut buffer = vec![0_u8; 2048];
+
+            // 1. Read CONNECT packet and send CONNACK (0x20, len 2, flags 0, rc 0)
+            let connect_len = socket.read(&mut buffer).await.expect("read CONNECT");
+            let connect_bytes = buffer[..connect_len].to_vec();
+            socket
+                .write_all(&[0x20, 0x02, 0x00, 0x00])
+                .await
+                .expect("write CONNACK");
+
+            // 2. Read stream of PUBLISH + DISCONNECT bytes until DISCONNECT (0xE0, 0x00)
+            let mut stream_bytes = Vec::new();
+            loop {
+                let n = socket.read(&mut buffer).await.expect("read MQTT packet");
+                if n == 0 {
+                    break;
+                }
+                stream_bytes.extend_from_slice(&buffer[..n]);
+                if stream_bytes.ends_with(&[0xE0, 0x00]) {
+                    break;
+                }
+            }
+            (connect_bytes, stream_bytes)
+        });
+
+        let publisher = MqttPublisher::connect_to("127.0.0.1", port).expect("publisher init");
+        publisher
+            .publish_lifecycle(&HubLifecycleEvent::new(
+                LifecycleState::Started,
+                "process_boot",
+            ))
+            .await
+            .expect("publish started");
+        publisher.shutdown("sigterm").await;
+
+        let (connect_bytes, stream_bytes) = broker.await.expect("mock broker finished");
+        let connect_text = String::from_utf8_lossy(&connect_bytes);
+        let stream_text = String::from_utf8_lossy(&stream_bytes);
+
+        assert!(connect_text.contains("\"event\":\"crashed\""));
+        assert!(connect_text.contains("unexpected_mqtt_disconnect"));
+        assert!(stream_text.contains("\"event\":\"started\""));
+        assert!(stream_text.contains("\"event\":\"stopped\""));
+        assert!(stream_text.contains("\"reason\":\"sigterm\""));
+        assert!(stream_bytes.ends_with(&[0xE0, 0x00]));
     }
 }
