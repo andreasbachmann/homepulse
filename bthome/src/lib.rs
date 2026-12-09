@@ -16,12 +16,53 @@ pub enum ReadingError {
     BatteryOutOfRange(u16),
 }
 
+impl core::fmt::Display for ReadingError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::TemperatureOutOfRange(val) => {
+                write!(f, "temperature out of range: {val} cC")
+            }
+            Self::HumidityOutOfRange(val) => {
+                write!(f, "humidity out of range: {val} c%")
+            }
+            Self::PressureOutOfRange(val) => {
+                write!(f, "pressure out of range: {val} Pa")
+            }
+            Self::BatteryOutOfRange(val) => {
+                write!(f, "battery voltage out of range: {val} mV")
+            }
+        }
+    }
+}
+
+impl core::error::Error for ReadingError {}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum DecodeError {
     InvalidLength,
     InvalidHeader(u8),
     InvalidReading(ReadingError),
     UnexpectedObjectId(u8),
+}
+
+impl core::fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidLength => write!(f, "invalid BTHome payload length"),
+            Self::InvalidHeader(header) => write!(f, "invalid BTHome header: 0x{header:02X}"),
+            Self::InvalidReading(error) => write!(f, "invalid sensor reading: {error}"),
+            Self::UnexpectedObjectId(id) => write!(f, "unexpected BTHome object ID: 0x{id:02X}"),
+        }
+    }
+}
+
+impl core::error::Error for DecodeError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::InvalidReading(error) => Some(error),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -56,7 +97,7 @@ impl SensorReading {
             Err(ReadingError::TemperatureOutOfRange(
                 self.temperature_centicelsius,
             ))
-        } else if !(2600..=4200).contains(&self.battery_millivolt) {
+        } else if !(1800..=4500).contains(&self.battery_millivolt) {
             Err(ReadingError::BatteryOutOfRange(self.battery_millivolt))
         } else if !(0..=10_000).contains(&self.humidity_centipercent) {
             Err(ReadingError::HumidityOutOfRange(self.humidity_centipercent))
@@ -197,6 +238,18 @@ mod tests {
     }
 
     #[test]
+    fn rejects_invalid_header() {
+        let mut packet = SensorReading::new(1, 2350, 4850, 101_350, 2850)
+            .unwrap()
+            .encode_bthome_v2();
+        packet[2] = 0x41;
+        assert_eq!(
+            SensorReading::decode_bthome_v2(&packet[2..]),
+            Err(DecodeError::InvalidHeader(0x41))
+        );
+    }
+
+    #[test]
     fn rejects_bad_temperature_values() {
         let bad: [i16; 2] = [-4501, 8501];
         for val in bad {
@@ -206,9 +259,29 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn rejects_bad_humidity_values() {
+        assert_eq!(
+            SensorReading::new(1, 2350, 10_001, 101_350, 2850),
+            Err(ReadingError::HumidityOutOfRange(10_001))
+        );
+    }
+
+    #[test]
+    fn rejects_bad_pressure_values() {
+        let bad: [u32; 2] = [79_999, 110_001];
+        for val in bad {
+            assert_eq!(
+                SensorReading::new(1, 2350, 4850, val, 2850),
+                Err(ReadingError::PressureOutOfRange(val))
+            );
+        }
+    }
+
     #[test]
     fn rejects_bad_battery_values() {
-        let bad: [u16; 3] = [0, 2599, 4201];
+        let bad: [u16; 3] = [0, 1799, 4501];
         for val in bad {
             assert_eq!(
                 SensorReading::new(1, 2350, 4850, 101_350, val),
