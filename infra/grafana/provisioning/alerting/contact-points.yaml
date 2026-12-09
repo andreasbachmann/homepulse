@@ -10,11 +10,7 @@ contactPoints:
             message: |-
                 {{- range .Alerts -}}
                 {{ if eq .Status "resolved" -}}
-                {{- if .Labels.node_id -}}
                 Sensor {{ .Labels.node_id }} is back to normal.
-                {{- else -}}
-                Hub {{ .Labels.event }} event cleared.
-                {{- end -}}
                 {{- else -}}
                 {{ or .Annotations.summary .Labels.alertname }}
                 {{- end }}
@@ -22,3 +18,18 @@ contactPoints:
             title: '{{ .CommonLabels.alertname }}{{ if eq .Status "resolved" }} (Resolved){{ end }}'
             url: http://ntfy:80/homepulse?template=grafana
           disableResolveMessage: false
+
+    - orgId: 1
+      name: ntfy_events
+      receivers:
+        - uid: ntfy_events_webhook
+          type: webhook
+          settings:
+            httpMethod: POST
+            message: |-
+                {{- range .Alerts -}}
+                {{ or .Annotations.summary .Labels.alertname }}
+                {{ end -}}
+            title: '{{ .CommonLabels.alertname }}'
+            url: http://ntfy:80/homepulse?template=grafana
+          disableResolveMessage: true

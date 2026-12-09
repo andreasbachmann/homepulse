@@ -106,12 +106,14 @@ groups:
                       |> filter(fn: (r) => r._measurement == "hub_lifecycle" and r._field == "reason")
                       |> map(fn: (r) => ({
                         _time: r._time,
+                        _measurement: r._measurement,
+                        _field: "occurrence",
                         event: r.event,
                         reason: r._value,
                         _value: 1
                       }))
-                      |> group(columns: ["event", "reason"])
-                      |> count()
+                      |> group(columns: ["_measurement", "_field", "event", "reason"])
+                      |> last()
                 refId: A
             - refId: B
               queryType: expression
@@ -171,7 +173,7 @@ groups:
             summary: "Hub {{ $labels.event }} ({{ $labels.reason }})"
           isPaused: false
           notification_settings:
-            receiver: ntfy
+            receiver: ntfy_events
             group_wait: 10s
             group_interval: 1m
             
