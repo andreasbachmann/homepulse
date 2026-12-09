@@ -3,10 +3,12 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 
 use crate::ble::run_scanner;
+use crate::config::{CONFIG_PATH_ENV, HubConfig, resolve_config_path};
 use crate::mqtt::MqttPublisher;
 use crate::telemetry::{HubLifecycleEvent, LifecycleState};
 
 mod ble;
+mod config;
 mod mqtt;
 mod telemetry;
 
@@ -14,7 +16,29 @@ mod telemetry;
 async fn main() -> ExitCode {
     eprintln!("Starting homepulse-hub v{}", env!("CARGO_PKG_VERSION"));
 
-    let publisher = match MqttPublisher::connect() {
+    let config_path =
+        match resolve_config_path(std::env::args(), std::env::var(CONFIG_PATH_ENV).ok()) {
+            Ok(path) => path,
+            Err(error) => {
+                eprintln!("{error}");
+                return ExitCode::FAILURE;
+            }
+        };
+
+    let config = match HubConfig::load_from_path(&config_path) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    eprintln!(
+        "Loaded config from {} ({} configured node(s))",
+        config_path.display(),
+        config.ble.nodes.len()
+    );
+
+    let publisher = match MqttPublisher::connect(&config.mqtt) {
         Ok(publisher) => publisher,
         Err(error) => {
             eprintln!("Failed to initialize MQTT publisher: {error}");
@@ -31,7 +55,7 @@ async fn main() -> ExitCode {
     let (sender, mut receiver) = mpsc::channel(32);
 
     let (exit_code, stop_reason) = tokio::select! {
-        result = run_scanner(sender) => {
+        result = run_scanner(config.ble, sender) => {
             let Err(error) = result;
             let reason = error.to_string();
             eprintln!("BLE scanner error: {reason}");

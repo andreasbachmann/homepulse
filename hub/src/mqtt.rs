@@ -4,11 +4,9 @@ use tokio::task::JoinHandle;
 
 use rumqttc::{AsyncClient, Event, EventLoop, LastWill, MqttOptions, Outgoing, QoS};
 
+use crate::config::MqttConfig;
 use crate::telemetry::{HubLifecycleEvent, LifecycleState, TelemetryReport};
 
-const CLIENT_ID: &str = "homepulse";
-const BROKER_HOST: &str = "127.0.0.1";
-const BROKER_PORT: u16 = 1883;
 const KEEP_ALIVE: Duration = Duration::from_secs(30);
 const RECONNECT_DELAY: Duration = Duration::from_secs(5);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -36,18 +34,14 @@ pub struct MqttPublisher {
 }
 
 impl MqttPublisher {
-    pub fn connect() -> Result<Self, MqttError> {
-        Self::connect_to(BROKER_HOST, BROKER_PORT)
-    }
-
-    fn connect_to(host: &str, port: u16) -> Result<Self, MqttError> {
+    pub fn connect(config: &MqttConfig) -> Result<Self, MqttError> {
         let crashed_event =
             HubLifecycleEvent::new(LifecycleState::Crashed, "unexpected_mqtt_disconnect");
         let will_payload =
             serde_json::to_vec(&crashed_event).map_err(MqttError::SerializationFailed)?;
         let last_will = LastWill::new(LIFECYCLE_TOPIC, will_payload, QoS::AtLeastOnce, false);
 
-        let mut options = MqttOptions::new(CLIENT_ID, host, port);
+        let mut options = MqttOptions::new(&config.client_id, &config.host, config.port);
         options.set_keep_alive(KEEP_ALIVE);
         options.set_last_will(last_will);
 
@@ -167,7 +161,12 @@ mod tests {
             (connect_bytes, stream_bytes)
         });
 
-        let publisher = MqttPublisher::connect_to("127.0.0.1", port).expect("publisher init");
+        let config = MqttConfig {
+            host: String::from("127.0.0.1"),
+            port,
+            client_id: String::from("homepulse"),
+        };
+        let publisher = MqttPublisher::connect(&config).expect("publisher init");
         publisher
             .publish_lifecycle(&HubLifecycleEvent::new(
                 LifecycleState::Started,

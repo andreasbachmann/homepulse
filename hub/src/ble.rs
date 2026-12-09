@@ -8,12 +8,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
 
+use crate::config::BleConfig;
 use crate::telemetry::TelemetryReport;
-
-const SENSOR_NODE_ADDRESS: [u8; 6] = [0xCA, 0xFF, 0x00, 0x00, 0x00, 0x01];
-const BURST_WINDOW: Duration = Duration::from_secs(2);
-const SILENCE_TIMEOUT: Duration = Duration::from_secs(540);
-const REPORT_INTERVAL: Duration = Duration::from_secs(90);
 
 #[derive(Debug)]
 pub enum BleError {
@@ -41,8 +37,11 @@ impl std::fmt::Display for BleError {
 }
 impl std::error::Error for BleError {}
 
-pub async fn run_scanner(sender: mpsc::Sender<TelemetryReport>) -> Result<Infallible, BleError> {
-    let (_session, adapter) = init_adapter().await?;
+pub async fn run_scanner(
+    config: BleConfig,
+    sender: mpsc::Sender<TelemetryReport>,
+) -> Result<Infallible, BleError> {
+    let (_session, adapter) = init_adapter(config.discovery_prefix.as_deref()).await?;
     eprintln!("BLE scanner started on adapter {}", adapter.name());
     let discovery_events = adapter.discover_devices_with_changes().await?;
     let mut discovery_events = std::pin::pin!(discovery_events);
@@ -52,7 +51,7 @@ pub async fn run_scanner(sender: mpsc::Sender<TelemetryReport>) -> Result<Infall
         let AdapterEvent::DeviceAdded(address) = event else {
             continue;
         };
-        if address != Address::new(SENSOR_NODE_ADDRESS) {
+        let Some(node) = config.nodes.get(&address) else {
             continue;
         };
         let (rssi_dbm, reading) = match read_sensor_broadcast(&adapter, address).await {
@@ -61,18 +60,24 @@ pub async fn run_scanner(sender: mpsc::Sender<TelemetryReport>) -> Result<Infall
             }
             Ok(Some((rssi_dbm, reading))) => (rssi_dbm, reading),
             Err(error) => {
-                eprintln!("Failed to inspect {}: {}", address, error);
+                eprintln!("Failed to inspect {} ({}): {}", node.id, address, error);
                 continue;
             }
         };
         let stats = stats_by_node.entry(address).or_default();
-        match stats.record_packet(Instant::now(), reading.packet_id()) {
+        match stats.record_packet(
+            Instant::now(),
+            reading.packet_id(),
+            config.burst_window,
+            node.report_interval,
+            node.silence_timeout,
+        ) {
             PacketStatus::Duplicate => {
                 continue;
             }
             PacketStatus::New => {
                 let report = TelemetryReport {
-                    node_id: address.to_string(),
+                    node_id: node.id.clone(),
                     packet_id: reading.packet_id(),
                     temperature_celsius: reading.temperature_celsius(),
                     humidity_percent: reading.humidity_percent(),
@@ -111,7 +116,7 @@ async fn read_sensor_broadcast(
     Ok(Some((rssi_dbm, reading)))
 }
 
-async fn init_adapter() -> Result<(Session, Adapter), BleError> {
+async fn init_adapter(discovery_prefix: Option<&str>) -> Result<(Session, Adapter), BleError> {
     let session = Session::new().await?;
     let adapter = session.default_adapter().await?;
     adapter.set_powered(true).await?;
@@ -119,7 +124,7 @@ async fn init_adapter() -> Result<(Session, Adapter), BleError> {
     let filter = DiscoveryFilter {
         transport: DiscoveryTransport::Le,
         duplicate_data: true,
-        pattern: Some(String::from("CA:FF:00:")),
+        pattern: discovery_prefix.map(str::to_string),
         ..Default::default()
     };
     adapter.set_discovery_filter(filter).await?;
@@ -140,18 +145,25 @@ struct NodeStats {
     dropped_packets: u64,
 }
 impl NodeStats {
-    fn record_packet(&mut self, now: Instant, packet_id: Option<u8>) -> PacketStatus {
+    fn record_packet(
+        &mut self,
+        now: Instant,
+        packet_id: Option<u8>,
+        burst_window: Duration,
+        report_interval: Duration,
+        silence_timeout: Duration,
+    ) -> PacketStatus {
         match (packet_id, self.last_packet_id, self.last_seen) {
             (Some(packet_id), Some(last_id), Some(last_seen)) => {
                 let packet_step = packet_id.wrapping_sub(last_id);
                 let elapsed = now.duration_since(last_seen);
                 match packet_step {
-                    0 if elapsed < SILENCE_TIMEOUT => return PacketStatus::Duplicate,
+                    0 if elapsed < silence_timeout => return PacketStatus::Duplicate,
                     0 | 1 => {}
                     step => {
-                        let minimum_expected_elapsed = REPORT_INTERVAL * u32::from(step);
-                        if elapsed + BURST_WINDOW > minimum_expected_elapsed
-                            && elapsed < SILENCE_TIMEOUT
+                        let minimum_expected_elapsed = report_interval * u32::from(step);
+                        if elapsed + burst_window > minimum_expected_elapsed
+                            && elapsed < silence_timeout
                         {
                             self.dropped_packets += u64::from(step - 1);
                         }
@@ -162,7 +174,7 @@ impl NodeStats {
                 self.last_seen = Some(now);
                 PacketStatus::New
             }
-            (None, _, Some(last_seen)) if now.duration_since(last_seen) < BURST_WINDOW => {
+            (None, _, Some(last_seen)) if now.duration_since(last_seen) < burst_window => {
                 PacketStatus::Duplicate
             }
             (packet_id, _, _) => {
@@ -179,25 +191,50 @@ impl NodeStats {
 mod tests {
     use super::*;
 
+    const BURST_WINDOW: Duration = Duration::from_secs(2);
+    const REPORT_INTERVAL: Duration = Duration::from_secs(90);
+    const SILENCE_TIMEOUT: Duration = Duration::from_secs(540);
+
     #[test]
     fn filters_burst_duplicates_and_counts_drops_across_wrap() {
         let mut stats = NodeStats::default();
         let start = Instant::now();
 
-        assert_eq!(stats.record_packet(start, Some(254)), PacketStatus::New);
+        assert_eq!(
+            stats.record_packet(
+                start,
+                Some(254),
+                BURST_WINDOW,
+                REPORT_INTERVAL,
+                SILENCE_TIMEOUT
+            ),
+            PacketStatus::New
+        );
         assert_eq!(stats.received_packets, 1);
         assert_eq!(stats.dropped_packets, 0);
 
         // Same packet_id within the 2s burst window is ignored as a duplicate advertisement
         assert_eq!(
-            stats.record_packet(start + Duration::from_millis(400), Some(254)),
+            stats.record_packet(
+                start + Duration::from_millis(400),
+                Some(254),
+                BURST_WINDOW,
+                REPORT_INTERVAL,
+                SILENCE_TIMEOUT,
+            ),
             PacketStatus::Duplicate
         );
         assert_eq!(stats.received_packets, 1);
 
         // Next packet wraps 254 -> 0 after 180s (packet 255 was missed -> 1 dropped packet)
         assert_eq!(
-            stats.record_packet(start + Duration::from_secs(180), Some(0)),
+            stats.record_packet(
+                start + Duration::from_secs(180),
+                Some(0),
+                BURST_WINDOW,
+                REPORT_INTERVAL,
+                SILENCE_TIMEOUT,
+            ),
             PacketStatus::New
         );
         assert_eq!(stats.received_packets, 2);
@@ -209,9 +246,24 @@ mod tests {
         let mut stats = NodeStats::default();
         let start = Instant::now();
 
-        assert_eq!(stats.record_packet(start, Some(42)), PacketStatus::New);
         assert_eq!(
-            stats.record_packet(start + Duration::from_secs(30), Some(42)),
+            stats.record_packet(
+                start,
+                Some(42),
+                BURST_WINDOW,
+                REPORT_INTERVAL,
+                SILENCE_TIMEOUT
+            ),
+            PacketStatus::New
+        );
+        assert_eq!(
+            stats.record_packet(
+                start + Duration::from_secs(30),
+                Some(42),
+                BURST_WINDOW,
+                REPORT_INTERVAL,
+                SILENCE_TIMEOUT,
+            ),
             PacketStatus::Duplicate
         );
         assert_eq!(stats.received_packets, 1);
@@ -223,9 +275,24 @@ mod tests {
         let mut stats = NodeStats::default();
         let start = Instant::now();
 
-        assert_eq!(stats.record_packet(start, Some(42)), PacketStatus::New);
         assert_eq!(
-            stats.record_packet(start + Duration::from_secs(545), Some(42)),
+            stats.record_packet(
+                start,
+                Some(42),
+                BURST_WINDOW,
+                REPORT_INTERVAL,
+                SILENCE_TIMEOUT
+            ),
+            PacketStatus::New
+        );
+        assert_eq!(
+            stats.record_packet(
+                start + Duration::from_secs(545),
+                Some(42),
+                BURST_WINDOW,
+                REPORT_INTERVAL,
+                SILENCE_TIMEOUT,
+            ),
             PacketStatus::New
         );
         assert_eq!(stats.received_packets, 2);
@@ -237,9 +304,24 @@ mod tests {
         let mut stats = NodeStats::default();
         let start = Instant::now();
 
-        assert_eq!(stats.record_packet(start, Some(10)), PacketStatus::New);
         assert_eq!(
-            stats.record_packet(start + Duration::from_secs(630), Some(17)),
+            stats.record_packet(
+                start,
+                Some(10),
+                BURST_WINDOW,
+                REPORT_INTERVAL,
+                SILENCE_TIMEOUT
+            ),
+            PacketStatus::New
+        );
+        assert_eq!(
+            stats.record_packet(
+                start + Duration::from_secs(630),
+                Some(17),
+                BURST_WINDOW,
+                REPORT_INTERVAL,
+                SILENCE_TIMEOUT,
+            ),
             PacketStatus::New
         );
         assert_eq!(stats.received_packets, 2);
@@ -251,13 +333,28 @@ mod tests {
         let mut stats = NodeStats::default();
         let start = Instant::now();
 
-        assert_eq!(stats.record_packet(start, None), PacketStatus::New);
         assert_eq!(
-            stats.record_packet(start + Duration::from_millis(500), None),
+            stats.record_packet(start, None, BURST_WINDOW, REPORT_INTERVAL, SILENCE_TIMEOUT),
+            PacketStatus::New
+        );
+        assert_eq!(
+            stats.record_packet(
+                start + Duration::from_millis(500),
+                None,
+                BURST_WINDOW,
+                REPORT_INTERVAL,
+                SILENCE_TIMEOUT,
+            ),
             PacketStatus::Duplicate
         );
         assert_eq!(
-            stats.record_packet(start + Duration::from_secs(3), None),
+            stats.record_packet(
+                start + Duration::from_secs(3),
+                None,
+                BURST_WINDOW,
+                REPORT_INTERVAL,
+                SILENCE_TIMEOUT,
+            ),
             PacketStatus::New
         );
         assert_eq!(stats.received_packets, 2);
