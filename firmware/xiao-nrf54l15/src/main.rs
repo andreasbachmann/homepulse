@@ -54,9 +54,9 @@ async fn main(spawner: Spawner) {
     loop {
         let battery_mv = battery.read_mv().await;
         let cycle_ok = match build_bthome_packet(packet_id, &mut bme280, battery_mv).await {
-            Some(packet) => match ble.broadcast(&packet).await {
+            Some((packet, len)) => match ble.broadcast(&packet[..len]).await {
                 Ok(()) => {
-                    defmt::debug!("packet {} sent: {:02X}", packet_id, packet);
+                    defmt::debug!("packet {} sent: {:02X}", packet_id, &packet[..len]);
                     packet_id = packet_id.wrapping_add(1);
                     true
                 }
@@ -92,7 +92,7 @@ async fn build_bthome_packet(
     packet_id: u8,
     sensor: &mut Bme280<'_>,
     battery_mv: u16,
-) -> Option<[u8; 18]> {
+) -> Option<([u8; bthome::MAX_ENCODED_LEN], usize)> {
     let sample = match sensor.read().await {
         Ok(s) => s,
         Err(e) => {
@@ -105,13 +105,14 @@ async fn build_bthome_packet(
         return None;
     };
 
-    let Ok(reading) = SensorReading::new(
-        packet_id,
-        (t * 100.0) as i16,
-        (h * 100.0) as u16,
-        p as u32,
-        battery_mv,
-    ) else {
+    let reading = SensorReading::new()
+        .with_packet_id(packet_id)
+        .with_temperature_centicelsius((t * 100.0) as i16)
+        .and_then(|r| r.with_humidity_centipercent((h * 100.0) as u16))
+        .and_then(|r| r.with_pressure_pascal(p as u32))
+        .and_then(|r| r.with_battery_millivolt(battery_mv));
+
+    let Ok(reading) = reading else {
         defmt::warn!(
             "Sensor reading out of range: t={}, h={}, p={}, mv={}",
             t,

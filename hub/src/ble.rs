@@ -140,9 +140,9 @@ struct NodeStats {
     dropped_packets: u64,
 }
 impl NodeStats {
-    fn record_packet(&mut self, now: Instant, packet_id: u8) -> PacketStatus {
-        match (self.last_packet_id, self.last_seen) {
-            (Some(last_id), Some(last_seen)) => {
+    fn record_packet(&mut self, now: Instant, packet_id: Option<u8>) -> PacketStatus {
+        match (packet_id, self.last_packet_id, self.last_seen) {
+            (Some(packet_id), Some(last_id), Some(last_seen)) => {
                 let packet_step = packet_id.wrapping_sub(last_id);
                 let elapsed = now.duration_since(last_seen);
                 match packet_step {
@@ -162,9 +162,12 @@ impl NodeStats {
                 self.last_seen = Some(now);
                 PacketStatus::New
             }
-            _ => {
-                self.received_packets = 1;
-                self.last_packet_id = Some(packet_id);
+            (None, _, Some(last_seen)) if now.duration_since(last_seen) < BURST_WINDOW => {
+                PacketStatus::Duplicate
+            }
+            (packet_id, _, _) => {
+                self.received_packets += 1;
+                self.last_packet_id = packet_id;
                 self.last_seen = Some(now);
                 PacketStatus::New
             }
@@ -181,20 +184,20 @@ mod tests {
         let mut stats = NodeStats::default();
         let start = Instant::now();
 
-        assert_eq!(stats.record_packet(start, 254), PacketStatus::New);
+        assert_eq!(stats.record_packet(start, Some(254)), PacketStatus::New);
         assert_eq!(stats.received_packets, 1);
         assert_eq!(stats.dropped_packets, 0);
 
         // Same packet_id within the 2s burst window is ignored as a duplicate advertisement
         assert_eq!(
-            stats.record_packet(start + Duration::from_millis(400), 254),
+            stats.record_packet(start + Duration::from_millis(400), Some(254)),
             PacketStatus::Duplicate
         );
         assert_eq!(stats.received_packets, 1);
 
         // Next packet wraps 254 -> 0 after 180s (packet 255 was missed -> 1 dropped packet)
         assert_eq!(
-            stats.record_packet(start + Duration::from_secs(180), 0),
+            stats.record_packet(start + Duration::from_secs(180), Some(0)),
             PacketStatus::New
         );
         assert_eq!(stats.received_packets, 2);
@@ -206,9 +209,9 @@ mod tests {
         let mut stats = NodeStats::default();
         let start = Instant::now();
 
-        assert_eq!(stats.record_packet(start, 42), PacketStatus::New);
+        assert_eq!(stats.record_packet(start, Some(42)), PacketStatus::New);
         assert_eq!(
-            stats.record_packet(start + Duration::from_secs(30), 42),
+            stats.record_packet(start + Duration::from_secs(30), Some(42)),
             PacketStatus::Duplicate
         );
         assert_eq!(stats.received_packets, 1);
@@ -220,9 +223,9 @@ mod tests {
         let mut stats = NodeStats::default();
         let start = Instant::now();
 
-        assert_eq!(stats.record_packet(start, 42), PacketStatus::New);
+        assert_eq!(stats.record_packet(start, Some(42)), PacketStatus::New);
         assert_eq!(
-            stats.record_packet(start + Duration::from_secs(545), 42),
+            stats.record_packet(start + Duration::from_secs(545), Some(42)),
             PacketStatus::New
         );
         assert_eq!(stats.received_packets, 2);
@@ -234,9 +237,27 @@ mod tests {
         let mut stats = NodeStats::default();
         let start = Instant::now();
 
-        assert_eq!(stats.record_packet(start, 10), PacketStatus::New);
+        assert_eq!(stats.record_packet(start, Some(10)), PacketStatus::New);
         assert_eq!(
-            stats.record_packet(start + Duration::from_secs(630), 17),
+            stats.record_packet(start + Duration::from_secs(630), Some(17)),
+            PacketStatus::New
+        );
+        assert_eq!(stats.received_packets, 2);
+        assert_eq!(stats.dropped_packets, 0);
+    }
+
+    #[test]
+    fn deduplicates_bursts_without_packet_id() {
+        let mut stats = NodeStats::default();
+        let start = Instant::now();
+
+        assert_eq!(stats.record_packet(start, None), PacketStatus::New);
+        assert_eq!(
+            stats.record_packet(start + Duration::from_millis(500), None),
+            PacketStatus::Duplicate
+        );
+        assert_eq!(
+            stats.record_packet(start + Duration::from_secs(3), None),
             PacketStatus::New
         );
         assert_eq!(stats.received_packets, 2);

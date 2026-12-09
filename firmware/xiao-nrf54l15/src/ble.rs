@@ -72,7 +72,7 @@ impl BleBroadcaster {
         })
     }
 
-    pub async fn broadcast(&mut self, bthome_packet: &[u8; 18]) -> Result<(), BleError> {
+    pub async fn broadcast(&mut self, bthome_packet: &[u8]) -> Result<(), BleError> {
         let Some((adv_data, len)) = encode_ble_packet(bthome_packet) else {
             return Err(BleError::PacketEncoding);
         };
@@ -177,15 +177,13 @@ fn start_ble_host(
     Ok(stack.peripheral())
 }
 
-fn encode_ble_packet(bthome_packet: &[u8; 18]) -> Option<([u8; 31], usize)> {
+fn encode_ble_packet(bthome_packet: &[u8]) -> Option<([u8; 31], usize)> {
+    let (uuid, data) = bthome_packet.split_first_chunk::<2>()?;
     let mut adv_data = [0u8; 31];
     let len = AdStructure::encode_slice(
         &[
             AdStructure::Flags(LE_GENERAL_DISCOVERABLE | BR_EDR_NOT_SUPPORTED),
-            AdStructure::ServiceData16 {
-                uuid: [bthome_packet[0], bthome_packet[1]],
-                data: &bthome_packet[2..],
-            },
+            AdStructure::ServiceData16 { uuid: *uuid, data },
         ],
         &mut adv_data,
     )
