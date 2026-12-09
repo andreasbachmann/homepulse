@@ -884,8 +884,8 @@
       {
         "allowCustomValue": true,
         "current": {
-          "text": "CA:FF:00:00:00:01",
-          "value": "CA:FF:00:00:00:01"
+          "text": "balcony",
+          "value": "balcony"
         },
         "datasource": {
           "type": "influxdb",
