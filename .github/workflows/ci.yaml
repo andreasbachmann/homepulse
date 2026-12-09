@@ -16,11 +16,15 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all --check
 
       - name: Run tests
         run: cargo test -p bthome -p hub
 
       - name: Run clippy
         run: cargo clippy -p bthome -p hub --all-targets -- -D warnings
-        
