@@ -22,6 +22,7 @@ use bthome::SensorReading;
 
 const NODE_SLEEP_INTERVAL: Duration = Duration::from_secs(90);
 const WDT_TIMEOUT_SECS: u32 = 120;
+const MAX_CONSECUTIVE_FAILURES: u8 = 3;
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
@@ -49,18 +50,39 @@ async fn main(spawner: Spawner) {
         }
     };
     let mut packet_id: u8 = 0;
+    let mut consecutive_failures: u8 = 0;
     loop {
         let battery_mv = battery.read_mv().await;
-        if let Some(packet) = build_bthome_packet(packet_id, &mut bme280, battery_mv).await {
-            match ble.broadcast(&packet).await {
+        let cycle_ok = match build_bthome_packet(packet_id, &mut bme280, battery_mv).await {
+            Some(packet) => match ble.broadcast(&packet).await {
                 Ok(()) => {
                     defmt::debug!("packet {} sent: {:02X}", packet_id, packet);
                     packet_id = packet_id.wrapping_add(1);
+                    true
                 }
-                Err(e) => defmt::error!("BLE broadcast failed: {:?}", e),
+                Err(e) => {
+                    defmt::error!("BLE broadcast failed: {:?}", e);
+                    false
+                }
+            },
+            None => false,
+        };
+
+        if cycle_ok {
+            consecutive_failures = 0;
+            wdt.pet();
+        } else {
+            consecutive_failures = consecutive_failures.saturating_add(1);
+            if consecutive_failures < MAX_CONSECUTIVE_FAILURES {
+                wdt.pet();
+            } else {
+                defmt::error!(
+                    "Reached {} consecutive failures; withholding WDT pet for reset",
+                    consecutive_failures
+                );
             }
         }
-        wdt.pet();
+
         Board::prepare_for_sleep();
         Timer::after(NODE_SLEEP_INTERVAL).await;
     }
