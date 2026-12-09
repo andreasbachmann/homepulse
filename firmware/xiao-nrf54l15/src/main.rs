@@ -9,7 +9,7 @@ mod board;
 use defmt::info;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_time::Timer;
+use embassy_time::{Duration, Timer};
 use panic_probe as _;
 
 use crate::battery::BatteryMonitor;
@@ -18,21 +18,14 @@ use crate::bme280::Bme280;
 use crate::board::Board;
 use bthome::SensorReading;
 
+const NODE_SLEEP_INTERVAL: Duration = Duration::from_secs(10);
+
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let board = Board::init();
     let mut battery =
         BatteryMonitor::new(board.saadc, board.battery_voltage, board.battery_switch).await;
-    let mut bme280 = match Bme280::new(board.i2c, board.i2c_sda, board.i2c_scl).await {
-        Ok(sensor) => {
-            info!("BME280 init succesful");
-            Some(sensor)
-        }
-        Err(e) => {
-            defmt::error!("BME280 init failed: {:?}", e);
-            None
-        }
-    };
+    let mut bme280 = Bme280::new(board.i2c, board.i2c_sda, board.i2c_scl);
     let mut ble = match BleBroadcaster::new(
         spawner,
         Antenna::Onboard,
@@ -55,17 +48,15 @@ async fn main(spawner: Spawner) {
     loop {
         let battery_mv = battery.read_mv().await;
         info!("Battery in mV: {}", battery_mv);
-        if let Some(sensor) = &mut bme280
-            && let Some(packet) = build_bthome_packet(packet_id, sensor, battery_mv).await
-        {
+        if let Some(packet) = build_bthome_packet(packet_id, &mut bme280, battery_mv).await {
             info!("{:02X}", packet);
-            if let Err(e) = ble.broadcast(&packet).await {
-                defmt::error!("BLE broadcast failed: {:?}", e);
+            match ble.broadcast(&packet).await {
+                Ok(()) => packet_id = packet_id.wrapping_add(1),
+                Err(e) => defmt::error!("BLE broadcast failed: {:?}", e),
             }
         }
-        packet_id = packet_id.wrapping_add(1);
         Board::prepare_for_sleep();
-        Timer::after_secs(10).await;
+        Timer::after(NODE_SLEEP_INTERVAL).await;
     }
 }
 
@@ -92,7 +83,13 @@ async fn build_bthome_packet(
         p as u32,
         battery_mv,
     ) else {
-        defmt::warn!("Sensor reading out of range");
+        defmt::warn!(
+            "Sensor reading out of range: t={}, h={}, p={}, mv={}",
+            t,
+            h,
+            p,
+            battery_mv
+        );
         return None;
     };
 
