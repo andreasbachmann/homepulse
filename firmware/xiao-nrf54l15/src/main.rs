@@ -79,6 +79,7 @@ async fn build_bthome_packet(
         }
     };
     let (Some(t), Some(h), Some(p)) = (sample.temperature, sample.humidity, sample.pressure) else {
+        defmt::warn!("BME280 returned incomplete sample");
         return None;
     };
 

@@ -41,7 +41,7 @@ impl<'d> Bme280<'d> {
             self.initialized = false;
             return Err(error);
         }
-        Timer::after_millis(10).await;
+        Timer::after_millis(15).await;
         match self.sensor.read_sample().await {
             Ok(sample) => Ok(sample),
             Err(error) => {
