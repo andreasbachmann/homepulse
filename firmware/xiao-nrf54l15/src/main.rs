@@ -5,6 +5,7 @@ mod battery;
 mod ble;
 mod bme280;
 mod board;
+mod wdt;
 
 use defmt::info;
 use defmt_rtt as _;
@@ -16,13 +17,16 @@ use crate::battery::BatteryMonitor;
 use crate::ble::{Antenna, BleBroadcaster};
 use crate::bme280::Bme280;
 use crate::board::Board;
+use crate::wdt::WatchdogTimer;
 use bthome::SensorReading;
 
 const NODE_SLEEP_INTERVAL: Duration = Duration::from_secs(90);
+const WDT_TIMEOUT_SECS: u32 = 120;
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let board = Board::init();
+    let mut wdt = WatchdogTimer::start(board.wdt, WDT_TIMEOUT_SECS);
     let mut battery =
         BatteryMonitor::new(board.saadc, board.battery_voltage, board.battery_switch).await;
     let mut bme280 = Bme280::new(board.i2c, board.i2c_sda, board.i2c_scl);
@@ -56,6 +60,7 @@ async fn main(spawner: Spawner) {
                 Err(e) => defmt::error!("BLE broadcast failed: {:?}", e),
             }
         }
+        wdt.pet();
         Board::prepare_for_sleep();
         Timer::after(NODE_SLEEP_INTERVAL).await;
     }

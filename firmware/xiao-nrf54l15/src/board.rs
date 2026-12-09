@@ -1,6 +1,8 @@
 use cortex_m::register::fpscr::{self, Fpscr};
 use embassy_nrf::Peri;
-use embassy_nrf::peripherals::{CRACEN, P1_10, P1_11, P1_14, P1_15, P2_03, P2_05, SAADC, SERIAL20};
+use embassy_nrf::peripherals::{
+    CRACEN, P1_10, P1_11, P1_14, P1_15, P2_03, P2_05, SAADC, SERIAL20, WDT0,
+};
 
 const FPU_EXCEPTION_MASK: u32 = 0x0000_009F;
 
@@ -16,6 +18,7 @@ pub struct Board {
     pub mpsl: nrf_mpsl::Peripherals<'static>,
     pub sdc: nrf_sdc::Peripherals<'static>,
     pub cracen: Peri<'static, CRACEN>,
+    pub wdt: Peri<'static, WDT0>,
 }
 impl Board {
     pub fn init() -> Self {
@@ -69,6 +72,7 @@ impl Board {
             mpsl,
             sdc,
             cracen: p.CRACEN,
+            wdt: p.WDT0,
         }
     }
     pub fn prepare_for_sleep() {
