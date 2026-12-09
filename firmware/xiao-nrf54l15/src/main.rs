@@ -18,7 +18,7 @@ use crate::bme280::Bme280;
 use crate::board::Board;
 use bthome::SensorReading;
 
-const NODE_SLEEP_INTERVAL: Duration = Duration::from_secs(10);
+const NODE_SLEEP_INTERVAL: Duration = Duration::from_secs(90);
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {

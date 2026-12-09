@@ -12,8 +12,8 @@ use crate::telemetry::TelemetryReport;
 
 const SENSOR_NODE_ADDRESS: [u8; 6] = [0xCA, 0xFF, 0x00, 0x00, 0x00, 0x01];
 const BURST_WINDOW: Duration = Duration::from_secs(2);
-const SILENCE_TIMEOUT: Duration = Duration::from_secs(60);
-const REPORT_INTERVAL: Duration = Duration::from_secs(10);
+const SILENCE_TIMEOUT: Duration = Duration::from_secs(540);
+const REPORT_INTERVAL: Duration = Duration::from_secs(90);
 
 #[derive(Debug)]
 pub enum BleError {
@@ -192,9 +192,9 @@ mod tests {
         );
         assert_eq!(stats.received_packets, 1);
 
-        // Next packet wraps 254 -> 0 after 20s (packet 255 was missed -> 1 dropped packet)
+        // Next packet wraps 254 -> 0 after 180s (packet 255 was missed -> 1 dropped packet)
         assert_eq!(
-            stats.record_packet(start + Duration::from_secs(20), 0),
+            stats.record_packet(start + Duration::from_secs(180), 0),
             PacketStatus::New
         );
         assert_eq!(stats.received_packets, 2);
@@ -208,7 +208,7 @@ mod tests {
 
         assert_eq!(stats.record_packet(start, 42), PacketStatus::New);
         assert_eq!(
-            stats.record_packet(start + Duration::from_secs(5), 42),
+            stats.record_packet(start + Duration::from_secs(30), 42),
             PacketStatus::Duplicate
         );
         assert_eq!(stats.received_packets, 1);
@@ -222,7 +222,7 @@ mod tests {
 
         assert_eq!(stats.record_packet(start, 42), PacketStatus::New);
         assert_eq!(
-            stats.record_packet(start + Duration::from_secs(65), 42),
+            stats.record_packet(start + Duration::from_secs(545), 42),
             PacketStatus::New
         );
         assert_eq!(stats.received_packets, 2);
@@ -236,7 +236,7 @@ mod tests {
 
         assert_eq!(stats.record_packet(start, 10), PacketStatus::New);
         assert_eq!(
-            stats.record_packet(start + Duration::from_secs(70), 17),
+            stats.record_packet(start + Duration::from_secs(630), 17),
             PacketStatus::New
         );
         assert_eq!(stats.received_packets, 2);
