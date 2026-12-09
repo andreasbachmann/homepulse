@@ -195,7 +195,9 @@ fn encode_ble_packet(bthome_packet: &[u8; 18]) -> Option<([u8; 31], usize)> {
 
 #[embassy_executor::task]
 async fn ble_task(mut runner: BleRunner) {
-    let _ = runner.run().await;
+    if let Err(e) = runner.run().await {
+        defmt::error!("BLE runner exited: {:?}", e);
+    }
 }
 
 #[embassy_executor::task]

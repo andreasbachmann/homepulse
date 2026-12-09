@@ -2,3 +2,6 @@
 resolver = "3"
 members = ["bthome", "hub", "firmware/xiao-nrf54l15"]
 default-members = ["bthome", "hub"]
+
+[profile.release]
+debug = 2

@@ -47,11 +47,12 @@ async fn main(spawner: Spawner) {
     let mut packet_id: u8 = 0;
     loop {
         let battery_mv = battery.read_mv().await;
-        info!("Battery in mV: {}", battery_mv);
         if let Some(packet) = build_bthome_packet(packet_id, &mut bme280, battery_mv).await {
-            info!("{:02X}", packet);
             match ble.broadcast(&packet).await {
-                Ok(()) => packet_id = packet_id.wrapping_add(1),
+                Ok(()) => {
+                    defmt::debug!("packet {} sent: {:02X}", packet_id, packet);
+                    packet_id = packet_id.wrapping_add(1);
+                }
                 Err(e) => defmt::error!("BLE broadcast failed: {:?}", e),
             }
         }
