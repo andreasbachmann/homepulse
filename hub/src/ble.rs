@@ -145,14 +145,17 @@ impl NodeStats {
             (Some(last_id), Some(last_seen)) => {
                 let packet_step = packet_id.wrapping_sub(last_id);
                 let elapsed = now.duration_since(last_seen);
-                let minimum_expected_elapsed = REPORT_INTERVAL * u32::from(packet_step);
-                if packet_step == 0 && elapsed < BURST_WINDOW {
-                    return PacketStatus::Duplicate;
-                } else if packet_step > 1
-                    && elapsed + BURST_WINDOW > minimum_expected_elapsed
-                    && elapsed < SILENCE_TIMEOUT
-                {
-                    self.dropped_packets += u64::from(packet_step - 1);
+                match packet_step {
+                    0 if elapsed < SILENCE_TIMEOUT => return PacketStatus::Duplicate,
+                    0 | 1 => {}
+                    step => {
+                        let minimum_expected_elapsed = REPORT_INTERVAL * u32::from(step);
+                        if elapsed + BURST_WINDOW > minimum_expected_elapsed
+                            && elapsed < SILENCE_TIMEOUT
+                        {
+                            self.dropped_packets += u64::from(step - 1);
+                        }
+                    }
                 }
                 self.received_packets += 1;
                 self.last_packet_id = Some(packet_id);
@@ -196,5 +199,47 @@ mod tests {
         );
         assert_eq!(stats.received_packets, 2);
         assert_eq!(stats.dropped_packets, 1);
+    }
+
+    #[test]
+    fn ignores_stale_duplicate_before_silence_timeout() {
+        let mut stats = NodeStats::default();
+        let start = Instant::now();
+
+        assert_eq!(stats.record_packet(start, 42), PacketStatus::New);
+        assert_eq!(
+            stats.record_packet(start + Duration::from_secs(5), 42),
+            PacketStatus::Duplicate
+        );
+        assert_eq!(stats.received_packets, 1);
+        assert_eq!(stats.dropped_packets, 0);
+    }
+
+    #[test]
+    fn accepts_same_packet_id_after_silence_timeout() {
+        let mut stats = NodeStats::default();
+        let start = Instant::now();
+
+        assert_eq!(stats.record_packet(start, 42), PacketStatus::New);
+        assert_eq!(
+            stats.record_packet(start + Duration::from_secs(65), 42),
+            PacketStatus::New
+        );
+        assert_eq!(stats.received_packets, 2);
+        assert_eq!(stats.dropped_packets, 0);
+    }
+
+    #[test]
+    fn does_not_count_drops_after_silence_timeout() {
+        let mut stats = NodeStats::default();
+        let start = Instant::now();
+
+        assert_eq!(stats.record_packet(start, 10), PacketStatus::New);
+        assert_eq!(
+            stats.record_packet(start + Duration::from_secs(70), 17),
+            PacketStatus::New
+        );
+        assert_eq!(stats.received_packets, 2);
+        assert_eq!(stats.dropped_packets, 0);
     }
 }
