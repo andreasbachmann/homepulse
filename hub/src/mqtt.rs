@@ -73,7 +73,7 @@ impl MqttPublisher {
             let topic = format!("{SENSOR_TOPIC_PREFIX}/{}", report.node_id);
             let payload = serde_json::to_vec(&report).map_err(MqttError::SerializationFailed)?;
             self.client
-                .publish(topic, QoS::AtLeastOnce, false, payload)
+                .publish(topic, QoS::AtLeastOnce, true, payload)
                 .await
                 .map_err(MqttError::EventLoopDied)?;
         }
@@ -228,5 +228,61 @@ mod tests {
 
         assert!(connect_text.contains("hub-user"));
         assert!(connect_text.contains("hub-pass"));
+    }
+
+    #[tokio::test]
+    async fn publishes_sensor_reports_with_retain_flag_set() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("ephemeral port should bind");
+        let port = listener.local_addr().expect("local addr").port();
+
+        let broker = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("client should connect");
+            let mut buffer = vec![0_u8; 2048];
+            let _ = socket.read(&mut buffer).await.expect("read CONNECT");
+            socket
+                .write_all(&[0x20, 0x02, 0x00, 0x00])
+                .await
+                .expect("write CONNACK");
+
+            let publish_len = socket.read(&mut buffer).await.expect("read PUBLISH");
+            buffer[..publish_len].to_vec()
+        });
+
+        let config = MqttConfig {
+            host: String::from("127.0.0.1"),
+            port,
+            client_id: String::from("homepulse"),
+            credentials: None,
+        };
+        let publisher = MqttPublisher::connect(&config).expect("publisher init");
+
+        let (tx, mut rx) = mpsc::channel(4);
+        tx.send(TelemetryReport {
+            node_id: String::from("balcony"),
+            packet_id: Some(1),
+            temperature_celsius: Some(20.5),
+            humidity_percent: Some(50.0),
+            pressure_hectopascal: Some(1013.0),
+            battery_volt: Some(3.95),
+            rssi_dbm: -60,
+            received_packets: 1,
+            dropped_packets: 0,
+        })
+        .await
+        .expect("send report");
+        drop(tx);
+
+        publisher
+            .publish_reports(&mut rx)
+            .await
+            .expect("publish reports");
+
+        let publish_bytes = broker.await.expect("mock broker finished");
+        assert!(!publish_bytes.is_empty());
+        assert_eq!(publish_bytes[0] & 0xF0, 0x30);
+        assert_eq!(publish_bytes[0] & 0x01, 0x01);
+        assert!(String::from_utf8_lossy(&publish_bytes).contains("homepulse/sensors/balcony"));
     }
 }
