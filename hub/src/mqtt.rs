@@ -44,6 +44,9 @@ impl MqttPublisher {
         let mut options = MqttOptions::new(&config.client_id, &config.host, config.port);
         options.set_keep_alive(KEEP_ALIVE);
         options.set_last_will(last_will);
+        if let Some(credentials) = &config.credentials {
+            options.set_credentials(&credentials.username, &credentials.password);
+        }
 
         let (client, event_loop) = AsyncClient::new(options, 32);
         let event_loop_task = tokio::spawn(drive_event_loop(event_loop));
@@ -165,6 +168,7 @@ mod tests {
             host: String::from("127.0.0.1"),
             port,
             client_id: String::from("homepulse"),
+            credentials: None,
         };
         let publisher = MqttPublisher::connect(&config).expect("publisher init");
         publisher
@@ -186,5 +190,43 @@ mod tests {
         assert!(stream_text.contains("\"event\":\"stopped\""));
         assert!(stream_text.contains("\"reason\":\"sigterm\""));
         assert!(stream_bytes.ends_with(&[0xE0, 0x00]));
+    }
+
+    #[tokio::test]
+    async fn sends_username_and_password_in_connect_packet() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("ephemeral port should bind");
+        let port = listener.local_addr().expect("local addr").port();
+
+        let broker = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("client should connect");
+            let mut buffer = vec![0_u8; 2048];
+            let connect_len = socket.read(&mut buffer).await.expect("read CONNECT");
+            let connect_bytes = buffer[..connect_len].to_vec();
+            socket
+                .write_all(&[0x20, 0x02, 0x00, 0x00])
+                .await
+                .expect("write CONNACK");
+            connect_bytes
+        });
+
+        let config = MqttConfig {
+            host: String::from("127.0.0.1"),
+            port,
+            client_id: String::from("homepulse"),
+            credentials: Some(crate::config::MqttCredentials {
+                username: String::from("hub-user"),
+                password: String::from("hub-pass"),
+            }),
+        };
+        let publisher = MqttPublisher::connect(&config).expect("publisher init");
+        publisher.shutdown("test").await;
+
+        let connect_bytes = broker.await.expect("mock broker finished");
+        let connect_text = String::from_utf8_lossy(&connect_bytes);
+
+        assert!(connect_text.contains("hub-user"));
+        assert!(connect_text.contains("hub-pass"));
     }
 }

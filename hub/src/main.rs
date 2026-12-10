@@ -3,7 +3,9 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 
 use crate::ble::run_scanner;
-use crate::config::{CONFIG_PATH_ENV, HubConfig, resolve_config_path};
+use crate::config::{
+    CONFIG_PATH_ENV, HubConfig, MQTT_PASSWORD_ENV, MQTT_USERNAME_ENV, resolve_config_path,
+};
 use crate::mqtt::MqttPublisher;
 use crate::telemetry::{HubLifecycleEvent, LifecycleState};
 
@@ -25,7 +27,12 @@ async fn main() -> ExitCode {
             }
         };
 
-    let config = match HubConfig::load_from_path(&config_path) {
+    let config = match HubConfig::load_from_path(&config_path).and_then(|cfg| {
+        cfg.with_mqtt_env_credentials(
+            std::env::var(MQTT_USERNAME_ENV).ok(),
+            std::env::var(MQTT_PASSWORD_ENV).ok(),
+        )
+    }) {
         Ok(config) => config,
         Err(error) => {
             eprintln!("{error}");

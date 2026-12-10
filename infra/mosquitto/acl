@@ -1,0 +1,8 @@
+user hub
+topic write homepulse/#
+
+user telegraf
+topic read homepulse/#
+
+user display
+topic read homepulse/sensors/#

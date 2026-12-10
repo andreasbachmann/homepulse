@@ -7,6 +7,8 @@ use std::time::Duration;
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/homepulse/hub.toml";
 pub const CONFIG_PATH_ENV: &str = "HOMEPULSE_CONFIG";
+pub const MQTT_USERNAME_ENV: &str = "HOMEPULSE_MQTT_USER";
+pub const MQTT_PASSWORD_ENV: &str = "HOMEPULSE_MQTT_PASSWORD";
 
 #[derive(Debug)]
 pub enum ConfigError {
@@ -62,6 +64,13 @@ pub struct MqttConfig {
     pub host: String,
     pub port: u16,
     pub client_id: String,
+    pub credentials: Option<MqttCredentials>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MqttCredentials {
+    pub username: String,
+    pub password: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,6 +107,8 @@ struct RawMqttConfig {
     port: u16,
     #[serde(default = "default_mqtt_client_id")]
     client_id: String,
+    username: Option<String>,
+    password: Option<String>,
 }
 
 impl Default for RawMqttConfig {
@@ -106,6 +117,8 @@ impl Default for RawMqttConfig {
             host: default_mqtt_host(),
             port: default_mqtt_port(),
             client_id: default_mqtt_client_id(),
+            username: None,
+            password: None,
         }
     }
 }
@@ -216,6 +229,20 @@ impl HubConfig {
         Self::from_raw(raw)
     }
 
+    pub fn with_mqtt_env_credentials(
+        mut self,
+        env_username: Option<String>,
+        env_password: Option<String>,
+    ) -> Result<Self, ConfigError> {
+        let file_username = self.mqtt.credentials.as_ref().map(|c| c.username.clone());
+        let file_password = self.mqtt.credentials.as_ref().map(|c| c.password.clone());
+        self.mqtt.credentials = resolve_mqtt_credentials(
+            env_username.or(file_username),
+            env_password.or(file_password),
+        )?;
+        Ok(self)
+    }
+
     fn from_raw(raw: RawHubConfig) -> Result<Self, ConfigError> {
         if raw.mqtt.host.trim().is_empty() {
             return Err(ConfigError::Validation(String::from(
@@ -309,11 +336,14 @@ impl HubConfig {
             }
         }
 
+        let credentials = resolve_mqtt_credentials(raw.mqtt.username, raw.mqtt.password)?;
+
         Ok(Self {
             mqtt: MqttConfig {
                 host: raw.mqtt.host,
                 port: raw.mqtt.port,
                 client_id: raw.mqtt.client_id,
+                credentials,
             },
             ble: BleConfig {
                 discovery_prefix,
@@ -321,6 +351,28 @@ impl HubConfig {
                 nodes,
             },
         })
+    }
+}
+
+fn resolve_mqtt_credentials(
+    username: Option<String>,
+    password: Option<String>,
+) -> Result<Option<MqttCredentials>, ConfigError> {
+    let username = username.filter(|u| !u.trim().is_empty());
+    let password = password.filter(|p| !p.is_empty());
+
+    match (username, password) {
+        (Some(username), Some(password)) => Ok(Some(MqttCredentials {
+            username: username.trim().to_string(),
+            password,
+        })),
+        (None, None) => Ok(None),
+        (Some(_), None) => Err(ConfigError::Validation(String::from(
+            "mqtt password must be set when mqtt username is configured",
+        ))),
+        (None, Some(_)) => Err(ConfigError::Validation(String::from(
+            "mqtt username must be set when mqtt password is configured",
+        ))),
     }
 }
 
@@ -448,5 +500,65 @@ mod tests {
             resolve_config_path(vec!["homepulse-hub".into()], None).unwrap(),
             PathBuf::from(DEFAULT_CONFIG_PATH)
         );
+    }
+
+    #[test]
+    fn parses_mqtt_credentials_and_env_overrides() {
+        let toml_str = r#"
+            [mqtt]
+            username = "hub"
+            password = "secret"
+
+            [[nodes]]
+            mac = "CA:FF:00:00:00:01"
+            name = "balcony"
+        "#;
+        let raw: RawHubConfig = toml::from_str(toml_str).unwrap();
+        let config = HubConfig::from_raw(raw).unwrap();
+        assert_eq!(
+            config.mqtt.credentials,
+            Some(MqttCredentials {
+                username: String::from("hub"),
+                password: String::from("secret"),
+            })
+        );
+
+        let overridden = config
+            .with_mqtt_env_credentials(Some(String::from("env-hub")), Some(String::from("env-pw")))
+            .unwrap();
+        assert_eq!(
+            overridden.mqtt.credentials,
+            Some(MqttCredentials {
+                username: String::from("env-hub"),
+                password: String::from("env-pw"),
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_partial_mqtt_credentials() {
+        let only_user: RawHubConfig = toml::from_str(
+            r#"
+            [mqtt]
+            username = "hub"
+
+            [[nodes]]
+            mac = "CA:FF:00:00:00:01"
+            "#,
+        )
+        .unwrap();
+        assert!(HubConfig::from_raw(only_user).is_err());
+
+        let only_pass: RawHubConfig = toml::from_str(
+            r#"
+            [mqtt]
+            password = "secret"
+
+            [[nodes]]
+            mac = "CA:FF:00:00:00:01"
+            "#,
+        )
+        .unwrap();
+        assert!(HubConfig::from_raw(only_pass).is_err());
     }
 }
