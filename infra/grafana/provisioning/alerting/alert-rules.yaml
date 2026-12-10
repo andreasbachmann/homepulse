@@ -87,6 +87,7 @@ groups:
             receiver: ntfy
             group_wait: 10s
             group_interval: 1m
+            repeat_interval: 24h
 
         - uid: hub_lifecycle
           title: Hub Lifecycle Event
@@ -259,3 +260,4 @@ groups:
           isPaused: false
           notification_settings:
             receiver: ntfy
+            repeat_interval: 24h

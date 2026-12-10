@@ -4,8 +4,6 @@ port = 1883
 client_id = "homepulse"
 
 [ble]
-# Optional BlueZ discovery prefix. Omit or leave empty to accept off-the-shelf
-# BTHome v2 sensors with arbitrary MAC addresses (nodes are still strictly allowlisted).
 discovery_prefix = "CA:FF:00:"
 burst_window_secs = 2
 report_interval_secs = 90
@@ -14,6 +12,3 @@ silence_timeout_secs = 540
 [[nodes]]
 mac = "CA:FF:00:00:00:01"
 name = "balcony"
-# Optional per-node timing overrides:
-# report_interval_secs = 90
-# silence_timeout_secs = 540
